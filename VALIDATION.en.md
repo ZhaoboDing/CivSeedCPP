@@ -11,6 +11,14 @@ ctest --test-dir build -R "^(live_profiles|mapdump)$" --output-on-failure
 
 The first command runs the full suite. The second runs the two first-turn regression suites. Neither command needs the game or Python.
 
+## CPU search regression checks
+
+The [baseline](https://github.com/ZhaoboDing/CivSeedCPP/tree/3e7a7bf058db09b1146e67bb519e909474ace083) and the three rounds covering [ridges and centers](benchmarks/CPU-RIDGES.md), [full scans](benchmarks/CPU-HOT.md) and [continents, lakes and lowlands](benchmarks/CPU-GEO.md) each passed all 40 offline CPU tests in independent builds from Git archives.
+
+- The final round matched [e26b28f](https://github.com/ZhaoboDing/CivSeedCPP/tree/e26b28f9afdb7970e28a87a81c6f693e8aedcb16) at all 14 stages on 9,840 maps (43,756,032 tiles) with AVX2 enabled and again with it disabled. Checks covered tile fields, areas, rivers, starts, and the states and draw counts of both random streams.
+- A separate sample of 40 maps for each of 103 profiles matched across all 14 stages between [77563b6](https://github.com/ZhaoboDing/CivSeedCPP/tree/77563b6a2b9cfee021455a6c0e472dbac2fcc3d6) and the original [3e7a7bf](https://github.com/ZhaoboDing/CivSeedCPP/tree/3e7a7bf058db09b1146e67bb519e909474ace083) on all 4,120 maps. The DirectCompute build passed six targeted tests. Samples may overlap. These checks used existing captures.
+- All six searches produced byte-identical CSVs across CivSeedCPP builds. Five filtered searches matched SeedLab on the selected fields. The unfiltered Lakes search retained 28 previously observed starting-coordinate differences against SeedLab. See [reproduction steps and scope](benchmarks/CPU-REPRO.md).
+
 ## Tiny Mirror -8 / -4
 
 **The corrected generator matches all 27 fields on all 2,280 tiles in the turn-one capture.** This separate Gathering Storm game used Tiny Mirror (60 × 38), mirrored starts, Apocalypse and Secret Societies. All four players and six city-states were random. World age, resources, temperature, rainfall and sea level were set to Random. The roster, all ten starts and 42 inactive slots match. The map contains 297 resource tiles including 23 ley lines, 14 villages and 18/18/19 lowlands at levels 0/1/2.

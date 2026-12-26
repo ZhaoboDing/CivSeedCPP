@@ -4,6 +4,14 @@
 
 离线验证只需构建项目并运行 `ctest --test-dir build --output-on-failure`。下文另列的 Python 采集与差异测试使用 [bingyang1132/civ6-seed-scout](https://github.com/bingyang1132/civ6-seed-scout) 的本地修改版及已配置的游戏环境。旧实验使用的研究文件、便携运行环境和快照不包含在本仓库内。下文的 `296357a` 是本地参考版本的提交号。
 
+## 三轮 CPU 优化的一致性
+
+[原始基线](https://github.com/ZhaoboDing/CivSeedCPP/tree/3e7a7bf058db09b1146e67bb519e909474ace083)、[山脊与大陆中心](benchmarks/CPU-RIDGES.md)、[普通刷图](benchmarks/CPU-HOT.md)和[大陆分区、湖泊与沿海低地](benchmarks/CPU-GEO.md)四个版本均从 Git 单独导出并构建，每版均通过 40 项离线 CPU 测试。
+
+- 最后一轮分别启用和关闭 AVX2，对照前一版 [e26b28f](https://github.com/ZhaoboDing/CivSeedCPP/tree/e26b28f9afdb7970e28a87a81c6f693e8aedcb16)。两种构建各核对 9,840 张地图、43,756,032 个地块的 14 个阶段，地块属性、区域、河道、出生点及地图和游戏随机流的状态与抽数均相同。
+- 另取 103 种脚本与尺寸组合各 40 张地图，共 4,120 张。第三轮 [77563b6](https://github.com/ZhaoboDing/CivSeedCPP/tree/77563b6a2b9cfee021455a6c0e472dbac2fcc3d6) 与三轮优化前的 [3e7a7bf](https://github.com/ZhaoboDing/CivSeedCPP/tree/3e7a7bf058db09b1146e67bb519e909474ace083) 在 14 个阶段均一致。DirectCompute 构建通过 6 项专项测试。各测试集可能重叠，本轮未新增实机采集。
+- 六组 CPU 搜索优化前后 CSV 逐字节一致。跨项目对照时，五组带筛选条件的结果在所核对的字段上一致。千湖全量出生点保留了 28 张与 SeedLab 不同的坐标。详见[复测步骤与校验范围](benchmarks/CPU-REPRO.md)。
+
 ## 极小镜像 -8 / -4
 
 **首回合实机与修复后的生成器在 2,280 格的 27 个字段上全部一致。** 本次单独补测使用风云变幻、极小镜像（60 × 38）、镜像开局，开启天启和秘密结社。4 名玩家、6 个城邦均随机，世界纪元、资源、温度、降雨量和海平面均设为随机。全部 10 个出生点、名单及 42 个未启用槽位也一致。资源共 297 格，其中地脉 23 格，部落村庄 14 格，沿海低地 0、1、2 级分别为 18、18、19 格。

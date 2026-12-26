@@ -15,9 +15,28 @@ The original Python project, **[bingyang1132/civ6-seed-scout](https://github.com
 
 ## How fast is seed search?
 
+### CPU search on main
+
+On a Ryzen 7 7800X3D with 16 threads, CivSeedCPP scanned 4,096 Standard Lakes map seeds in **0.650 s** with one game seed per map and **0.665 s** with 32. Except for the unfiltered run, each search required Victoria (Age of Steam) next to Paititi with at least three horse tiles adjacent to the wonder. Times are medians of five runs including startup and CSV output.
+
+| Standard map | Search | CivSeedCPP [77563b6](https://github.com/ZhaoboDing/CivSeedCPP/tree/77563b6a2b9cfee021455a6c0e472dbac2fcc3d6) | [Civ6SeedLab-CPP](https://github.com/legengen/Civ6SeedLab-CPP/tree/17a81a464fd7dfbcffbc9ac21b2a59f96c3941a1) | Relative throughput |
+|---|---:|---:|---:|---:|
+| Lakes | All starts | 1.0665 s | 1.4574 s | 1.37× |
+| Lakes | 1 game per map | 0.6499 s | 0.8083 s | 1.24× |
+| Lakes | 32 games per map | 0.6649 s | 2.5474 s | 3.83× |
+| Lakes | 4,096 games on one map | 0.2205 s | 0.4243 s | 1.92× |
+| Continents | 1 game per map | 0.7752 s | 1.0060 s | 1.30× |
+| Continents | 32 games per map | 0.7951 s | 2.0039 s | 2.52× |
+
+Most maps failed the filter before the game seed changed, which kept the 32-game Lakes search close to the single-game time. Both Continents searches returned zero matches. All six CivSeedCPP searches produced byte-identical CSVs before and after optimization. In the unfiltered Lakes run, the two projects differed on 28 of 4,096 starting coordinates, as they did before the changes. [Detailed timings and parity checks](benchmarks/CPU-GEO.md) · [Reproduction steps](benchmarks/CPU-REPRO.md)
+
+[Build from source](#build-from-source) and pass `--backend cpu` to use these optimizations. The v0.9.0 downloads below predate all three rounds.
+
+### Earlier comparison with Seed Scout
+
 On a Ryzen 7 7800X3D, searching the same 64 Standard Lakes seed pairs took **20.72 s** with the original Seed Scout generator (C extension enabled) and **45.07 ms** with CivSeedCPP for a Paititi start with at least three horses and five horse or iron tiles in total. That is **460×** on this sample. Both small batches used CPU. On a separate 4,096-map × 32-game search, an RTX 3070 added **1.73×** over C++ CPU alone.
 
-[Compare 11 searches, raw timings, reproduction steps and the live Continents recheck](benchmarks/SCOUT.md). The benchmark uses the source build. Paired search requires a newer build than the v0.9.0 downloads below.
+[Compare 11 searches, raw timings, reproduction steps and the live Continents recheck](benchmarks/SCOUT.md). This benchmark predates the CPU optimizations above. Paired search requires a newer build than the v0.9.0 downloads below.
 
 ## Windows x64 downloads
 
@@ -294,6 +313,8 @@ ctest --test-dir build --output-on-failure
 
 Add `-DCIVSEED_D3D11=OFF` at configure time for a CPU-only build. For native Windows hardware comparisons, use `-DCIVSEED_D3D11=ON -DCIVSEED_TEST_GPU=ON`.
 
+On x64, the build detects AVX2 at runtime for fractal refinement, ridges, continent borders and long shuffles. Older CPUs use the scalar implementation. Use `-DCIVSEED_AVX2=OFF` to disable SIMD kernels. Tracing keeps fractal refinement and ridges scalar. See the [latest CPU timings for continent assignment, lakes and lowlands](benchmarks/CPU-GEO.md). Earlier comparisons cover [full scans](benchmarks/CPU-HOT.md) and [ridges and continent selection](benchmarks/CPU-RIDGES.md).
+
 For Visual Studio 2022 with the C++ workload, use a separate build directory.
 
 ```powershell
@@ -309,4 +330,6 @@ CTest runs offline, including 104 new and 15 earlier in-game MapDump digests. Pa
 
 Released under the [MIT License](LICENSE), retaining the copyright notice of [bingyang1132/civ6-seed-scout](https://github.com/bingyang1132/civ6-seed-scout). Development comparisons used a locally modified checkout of that Python project. No game installation files, databases, saves or raw captures are distributed.
 
-This is an unofficial community project with no affiliation with or endorsement by Firaxis Games, 2K or Take-Two Interactive. See [third-party notices](THIRD_PARTY_NOTICES.md).
+Thanks to legengen for the ridge, continent and neighbor lookup techniques in [Civ6SeedLab-CPP](https://github.com/legengen/Civ6SeedLab-CPP/tree/17a81a464fd7dfbcffbc9ac21b2a59f96c3941a1). See [third-party notices](THIRD_PARTY_NOTICES.md#civ6seedlab-cpp) for source files and attribution.
+
+This is an unofficial community project with no affiliation with or endorsement by Firaxis Games, 2K or Take-Two Interactive.

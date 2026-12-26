@@ -1,3 +1,7 @@
+**[最新 CPU 刷图对照 / CPU search results](CPU-GEO.md) · [按提交复测 / Reproduction steps](CPU-REPRO.md)**
+
+三轮使用同一批种子，按时间顺序为[山脊与大陆中心](CPU-RIDGES.md)、[普通刷图](CPU-HOT.md)、[大陆分区、湖泊与沿海低地](CPU-GEO.md)。每轮分别与前一个版本和 Civ6SeedLab-CPP 对照。[测试脚本](cpu_compare.py) · [原始计时](results/7800x3d-3070/)
+
 **[与原版 Civ6 Seed Scout 的同机对照](SCOUT.zh-CN.md) · [Seed search compared with the original Scout](SCOUT.md)**
 
 [区域条件与两层搜索 / Region filters and paired seeds](REGIONS.md) · [103 种地图与尺寸组合的性能和自动选择 / Backend matrix](MATRIX.md) · [GPU 加速与自动故障恢复](RECOVERY.md) · [GPU 分阶段计时与并行扩张](GPU-STAGES.md) · [GPU 大洲、火山与整批筛选](DEVICE.md) · [GPU 湖泊、地貌与奇观放置](PLACEMENT.md) · [大洲、火山与异步批量生成](ASYNC.md) · [GPU 河流与自然奇观候选筛选](POST.md) · [全地图 GPU 地形验证与性能](TERRAIN.md) · [大陆、盘古 GPU 地形与组合筛选](LANDMASS.md) · [千湖 GPU 地形与首轮筛选](RESIDENT.md) · [异步批处理与对照测试](PIPELINE.md) · [首版分阶段筛选引擎](BATCH.md)

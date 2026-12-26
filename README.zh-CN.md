@@ -15,9 +15,28 @@
 
 ## 刷图能快多少？
 
+### 纯 CPU 搜索（main）
+
+在 Ryzen 7 7800X3D 上使用 16 线程筛选 4,096 个标准千湖地图种子，每图配 1 个游戏种子耗时 **0.650 秒**，每图配 32 个耗时 **0.665 秒**。除全量出生点外，筛选条件为蒸汽时代维多利亚紧邻帕依提提，且奇观一环至少有三格马。下表为五轮耗时中位数，包含启动和写入 CSV。
+
+| 标准地图 | 搜索任务 | CivSeedCPP [77563b6](https://github.com/ZhaoboDing/CivSeedCPP/tree/77563b6a2b9cfee021455a6c0e472dbac2fcc3d6) | [Civ6SeedLab-CPP](https://github.com/legengen/Civ6SeedLab-CPP/tree/17a81a464fd7dfbcffbc9ac21b2a59f96c3941a1) | 相对吞吐量 |
+|---|---:|---:|---:|---:|
+| 千湖 | 全量出生点 | 1.0665 秒 | 1.4574 秒 | 1.37× |
+| 千湖 | 每图 1 局 | 0.6499 秒 | 0.8083 秒 | 1.24× |
+| 千湖 | 每图 32 局 | 0.6649 秒 | 2.5474 秒 | 3.83× |
+| 千湖 | 固定地图换 4,096 局 | 0.2205 秒 | 0.4243 秒 | 1.92× |
+| 大陆 | 每图 1 局 | 0.7752 秒 | 1.0060 秒 | 1.30× |
+| 大陆 | 每图 32 局 | 0.7951 秒 | 2.0039 秒 | 2.52× |
+
+多数地图在更换游戏种子前就已被筛掉，因此千湖每图 32 局的耗时接近每图 1 局。大陆两组均为零命中。六组任务的输出与优化前逐字节一致。对比千湖全量出生点时，两项目在 4,096 张图中有 28 张坐标不同，优化前已存在这些差异。[六组计时与差异说明](benchmarks/CPU-GEO.md) · [复测步骤](benchmarks/CPU-REPRO.md)
+
+要使用这三轮优化，请[从源码构建](#从源码构建和离线验收)，运行筛选时加上 `--backend cpu`。下方 v0.9.0 下载包尚未包含这些改动。
+
+### 早期版本与 Seed Scout 的对照
+
 在 Ryzen 7 7800X3D 上，用同一批 64 组标准千湖种子，寻找维多利亚紧邻帕依提提、奇观旁至少 3 格马且马铁合计至少 5 格的开局。原版 Seed Scout 开启 C 扩展后生成这批地图用了 **20.72 秒**，CivSeedCPP 筛完用了 **45.07 毫秒**，本组提速约 **460 倍**。小批量两边都用 CPU。另测 4,096 张地图各配 32 个游戏种子，RTX 3070 在 C++ 纯 CPU 基础上再提速 **1.73 倍**。
 
-[查看 11 种需求的对照报告、原始计时、复现方法和大陆实机复核结果](benchmarks/SCOUT.zh-CN.md)。报告采用当前源码构建，两层搜索需要比下方 v0.9.0 下载版更新的构建。
+[查看 11 种需求的对照报告、原始计时、复现方法和大陆实机复核结果](benchmarks/SCOUT.zh-CN.md)。该测试早于上述三轮 CPU 优化，两层搜索需要比下方 v0.9.0 下载版更新的构建。
 
 ## Windows x64 下载
 
@@ -247,7 +266,7 @@ CPU 复用大洲边界队列，并在放置火山时标记周围禁放区。`pip
 
 `--until` 可选阶段按顺序为 `plots`、`base`、`continents`、`volcanoes`、`rivers`、`lakes`、`features`、`cliffs`、`wonders`、`fissures`、`lowlands`、`resources`、`starts`、`goodies`。默认运行到最后。TSV 每行记录随机流、序号、阶段、标签、原始上限、低 16 位上限、抽样值和抽样后状态。关闭跟踪时不保存记录。`lakes-prefix` 可单独导出前五层 `heights[layer][y][x]`。
 
-对最终地图添加 `--detail mapdump` 可导出河流穿越数、通行性、肥力、丘陵、山脉、水域、湖泊、自然奇观和沿海陆地标记。该选项不改变随机流，不读取游戏文件。实机数据的采集与比较命令见[实机对照](VALIDATION.md#实机对照)。
+对最终地图添加 `--detail mapdump` 可导出河流穿越数、通行性、肥力、丘陵、山脉、水域、湖泊、自然奇观和沿海陆地标记。该选项不改变随机流，不读取游戏文件。实机数据的采集与比较命令见[实机对照](VALIDATION.md#风云变幻全尺寸实机对照)。
 
 ## 从 C++ 调用
 
@@ -293,6 +312,8 @@ ctest --test-dir build --output-on-failure
 
 配置 CMake 时加上 `-DCIVSEED_D3D11=OFF` 即可构建纯 CPU 版。原生 Windows 构建可用 `-DCIVSEED_D3D11=ON -DCIVSEED_TEST_GPU=ON` 启用显卡差异测试。
 
+x64 构建在运行时检测 AVX2，用于分形场细化、山脊、大陆边界和较长列表的洗牌。CPU 不支持时自动回退，也可在构建时指定 `-DCIVSEED_AVX2=OFF`。逐次跟踪随机数时，分形场与山脊使用标量路径。最新数据见[大陆分区、湖泊与低地复测](benchmarks/CPU-GEO.md)。此前两轮分别记录了[普通刷图各阶段耗时](benchmarks/CPU-HOT.md)和[山脊与分区的独立测试](benchmarks/CPU-RIDGES.md)。
+
 也可使用 Visual Studio 2022 的 C++ 工具，使用独立构建目录。
 
 ```powershell
@@ -308,4 +329,6 @@ CTest 可离线检查分形、整图摘要、本轮 104 局和早期 15 局实�
 
 CivSeedCPP 采用 [MIT 许可](LICENSE)，保留原 Python 项目 [bingyang1132/civ6-seed-scout](https://github.com/bingyang1132/civ6-seed-scout) 的版权声明。开发时使用其本地修改版进行差异测试。游戏文件、原始日志、数据库和存档均未随项目分发。独立构建和运行无需测试脚本。
 
-本项目为非官方社区工具，与 Firaxis Games、2K 或 Take-Two Interactive 无隶属或背书关系。详见[第三方说明](THIRD_PARTY_NOTICES.md)。
+感谢 legengen 的 [Civ6SeedLab-CPP](https://github.com/legengen/Civ6SeedLab-CPP/tree/17a81a464fd7dfbcffbc9ac21b2a59f96c3941a1) 提供山脊生成、大陆分区和邻格处理的优化思路。相关文件与版权说明见[第三方说明](THIRD_PARTY_NOTICES.md#civ6seedlab-cpp)。
+
+本项目为非官方社区工具，与 Firaxis Games、2K 或 Take-Two Interactive 无隶属或背书关系。
