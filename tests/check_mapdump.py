@@ -6,8 +6,20 @@ from pathlib import Path
 import subprocess
 import sys
 
-WIDTH, HEIGHT = 60, 38
-N = WIDTH * HEIGHT
+SIZES = dict(duel=(44,26), tiny=(60,38), small=(74,46), standard=(84,54), large=(96,60), huge=(106,66))
+SCRIPTS = {line.split()[0].lower(): line.split()[0] for line in
+           Path(__file__).with_name("profiles.txt").read_text(encoding="ascii").splitlines()}
+
+
+def profile(meta):
+    script = meta["script_spec"]
+    size = meta["map_size_type"]
+    require(script.startswith("XP2:") and size.startswith("MAPSIZE_"), "expected XP2 profile")
+    script = SCRIPTS[script[4:].lower()]
+    size = size[8:].lower()
+    width, height = SIZES[size]
+    return script, size, width, height
+
 # C++ key -> MapDump column. Check raw area IDs, empty counts and absent flows too.
 COLUMNS = {
     "terrain": "terrain", "area": "areaid", "continent": "continent", "feature": "feature",
@@ -38,22 +50,22 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def lowlands(columns, ui):
+def lowlands(columns, ui, width, height):
     rows = ui["other"]["LOWLAND"]
-    require(len(rows) == HEIGHT, "incomplete UI lowland grid")
+    require(len(rows) == height, "incomplete UI lowland grid")
     values = []
     for y, (index, row) in enumerate(rows):
         parts = row.split(",")
-        require(index == str(y) and len(parts) == WIDTH, f"invalid lowland row {y}")
+        require(index == str(y) and len(parts) == width, f"invalid lowland row {y}")
         require(all(part in ("-1","0","1","2") for part in parts), f"invalid UI lowland at row {y}")
         values.extend(map(int, parts))
     for i, level in enumerate(columns["coastal_lowland"]):
         require(type(level) is int and level == values[i],
-                f"lowland ({i%WIDTH},{i//WIDTH}) gameplay={level} ui={values[i]}")
+                f"lowland ({i%width},{i//width}) gameplay={level} ui={values[i]}")
     return values
 
 
-def reference(cap, allow_legacy=False):
+def reference(cap, allow_legacy=False, direct_setup=False):
     meta, g = cap["meta"], cap["gameplay"]
     require(cap["format"] == "v3" and meta["map_source_ctx"] == "gameplay", "expected gameplay v3")
     complete = {b["ctx"] for b in meta["blocks_seen"]
@@ -68,11 +80,24 @@ def reference(cap, allow_legacy=False):
         for key in ("sid", "map_seed", "game_seed", "turn", "start_turn"):
             require(header[key] == meta[key], f"inconsistent {key}")
     require(meta["turn"] == meta["start_turn"] == 1, "expected first turn")
-    require(meta["script_spec"] == "XP2:Lakes.lua" and meta["map_size_type"] == "MAPSIZE_TINY",
-            "expected XP2 Tiny Lakes")
-    for key, value in dict(width=WIDTH, height=HEIGHT, plot_count=N, wrap_x=1, wrap_y=0).items():
+    script, size_name, width, height = profile(meta)
+    tile_count = width * height
+    wrap = int(script not in ("InlandSea.lua", "Tilted_Axis.lua"))
+    majors = len(g["players_alive"]["MAJOR"])
+    minors = g["kv"]["GAMECFG.CITY_STATE_COUNT"]["value"]
+    require(majors >= 2 and type(minors) is int and minors >= 0, "invalid roster counts")
+    for key, value in dict(width=width, height=height, plot_count=tile_count, wrap_x=wrap, wrap_y=0).items():
         require(meta["grid"][key] == g["grid"][key] == value, f"wrong grid {key}")
     ui = cap["ui"]
+    require(meta["script"].replace("\\","/").split("/")[-1].lower() == script.lower(),
+            "script name disagrees with profile")
+    require(g["grid"]["map_size_type"] == "MAPSIZE_"+size_name.upper(), "wrong map size")
+    for key in ("MAP_SCRIPT", "MAP_SIZE", "RANDOM_SEED"):
+        require(g["kv"]["MAPCFG."+key]["value"] == ui["params"]["Map."+key]["value"],
+                f"gameplay/UI {key} differs")
+    for key in ("CITY_STATE_COUNT", "GAME_SYNC_RANDOM_SEED"):
+        require(g["kv"]["GAMECFG."+key]["value"] == ui["params"]["Game."+key]["value"],
+                f"gameplay/UI {key} differs")
     secret = ui["params"]["Game."+SECRET]["value"]
     require(type(secret) is bool, "missing secret societies setting")
     enabled = set()
@@ -84,9 +109,15 @@ def reference(cap, allow_legacy=False):
     require(enabled <= MODES.keys(), f"unsupported modes {enabled - MODES.keys()}")
     mode = ",".join(sorted(MODES[k] for k in enabled)) or "standard"
     names = g["kv"]["GAMECFG.GAMEMODES_ENABLED_NAMES"]["value"]
-    listed = json.loads(names) if names is not None else []
-    require(sorted(list(obj) for obj in listed) == sorted([f"LOC_GAMEMODE_{k}_NAME"] for k in enabled),
-            "gameplay/UI mode lists differ")
+    # The built-in Play Now setup omits the Advanced Setup display string.
+    # Require both actual flags plus the exact GameInfo table fingerprint below.
+    if direct_setup and names is None:
+        require(enabled == {"SECRETSOCIETIES"} and g["kv"]["GAMECFG."+SECRET]["value"] is True,
+                "expected direct Secret Societies setup")
+    else:
+        listed = json.loads(names) if names is not None else []
+        require(sorted(list(obj) for obj in listed) == sorted([f"LOC_GAMEMODE_{k}_NAME"] for k in enabled),
+                "gameplay/UI mode lists differ")
     extended = ("GAMECFG."+SECRET in g["kv"] or "coastal_lowland" in g["plots_by_column"]
                 or "LOWLAND" in ui["other"])
     if extended:
@@ -95,7 +126,7 @@ def reference(cap, allow_legacy=False):
         require(allow_legacy and not secret, "missing lowlands (old standard v3 needs --allow-legacy)")
     options = {
         "MAPCFG.RANDOM_SEED": meta["map_seed"], "GAMECFG.GAME_SYNC_RANDOM_SEED": meta["game_seed"],
-        "GAMECFG.RULESET": "RULESET_EXPANSION_2", "GAMECFG.CITY_STATE_COUNT": 6,
+        "GAMECFG.RULESET": "RULESET_EXPANSION_2", "MAPCFG.MAP_SCRIPT": meta["script"],
         "GAMECFG.NO_DUPLICATE_LEADERS": True, "GAMECFG.NO_DUPLICATE_CIVILIZATIONS": True,
         "GAMECFG.GAME_NO_BARBARIANS": False, "GAMECFG.GAME_NO_GOODY_HUTS": False,
         "GAMECFG.EXCLUDE_NATURAL_WONDERS": None,
@@ -119,18 +150,18 @@ def reference(cap, allow_legacy=False):
             f"GameInfo indices differ from XP2 {mode}")
     columns = g["plots_by_column"]
     for key, values in columns.items():
-        require(len(values) == N, f"{key} length {len(values)} != {N}")
-    for i in range(N):
-        require((columns["i"][i], columns["x"][i], columns["y"][i]) == (i, i%WIDTH, i//WIDTH),
+        require(len(values) == tile_count, f"{key} length {len(values)} != {tile_count}")
+    for i in range(tile_count):
+        require((columns["i"][i], columns["x"][i], columns["y"][i]) == (i, i%width, i//width),
                 f"misordered plot {i}")
     require(all(owner == -1 for owner in columns["owner"]), "expected unclaimed initial map")
     require(g["fert_available"], "missing plot fertility")
     data = {key: columns[col] for key,col in COLUMNS.items()}
     if extended:
-        data["coastal_lowland"] = lowlands(columns, cap["ui"])
+        data["coastal_lowland"] = lowlands(columns, cap["ui"], width, height)
     slots = {s["id"]: s for s in g["slots"]}
     data["ids"], data["starts"] = {}, []
-    for name, kind, size in (("majors","MAJOR",4), ("minors","MINOR",6)):
+    for name, kind, size in (("majors","MAJOR",majors), ("minors","MINOR",minors)):
         rows = sorted(g["players_alive"][kind], key=lambda r:r["pos"])
         require(len(rows) == size, f"wrong {kind} count")
         data[name] = [{"civ": r["civ"], "leader": r["leader"]} for r in rows]
@@ -139,17 +170,17 @@ def reference(cap, allow_legacy=False):
             pid, plot = row["id"], row["start_plot"]
             slot = slots[pid]
             require(slot["team"] == pid and slot["human"] == int(pid == 0), f"unsupported slot {pid}")
-            require(0 <= plot < N and (slot["startPlot"],slot["startX"],slot["startY"]) ==
-                    (plot,plot%WIDTH,plot//WIDTH), f"inconsistent start for slot {pid}")
+            require(0 <= plot < tile_count and (slot["startPlot"],slot["startX"],slot["startY"]) ==
+                    (plot,plot%width,plot//width), f"inconsistent start for slot {pid}")
             data["starts"].append([pid,plot])
     data["starts"].sort()
-    data["hidden_city_state_slots"] = [{"civ":slots[i]["civ"],"id":i} for i in range(10,52)]
+    data["hidden_city_state_slots"] = [{"civ":slots[i]["civ"],"id":i} for i in range(majors+minors,majors+48)]
     return data, mode
 
 
-def check(path, cli, leader, show_digest, allow_legacy):
+def check(path, cli, leader, show_digest, allow_legacy, direct_setup=False):
     cap = json.loads(path.read_text(encoding="utf-8"))
-    ref, mode = reference(cap, allow_legacy)
+    ref, mode = reference(cap, allow_legacy, direct_setup)
     grids = list(COLUMNS)
     if "coastal_lowland" in ref:
         grids.append("coastal_lowland")
@@ -158,7 +189,9 @@ def check(path, cli, leader, show_digest, allow_legacy):
     else:
         print("Legacy v3: no lowland coverage")
     m = cap["meta"]
-    print(m["sid"], mode, "leader option", leader)
+    script, size, width, height = profile(m)
+    tile_count = width * height
+    print(m["sid"], script, size, mode, "leader option", leader)
     # The offline test projects the same keys in this order. Never hash CLI data as the oracle.
     if show_digest:
         fields = "".join(json.dumps(v,sort_keys=True,separators=(",",":")) for v in ref.values())
@@ -166,15 +199,19 @@ def check(path, cli, leader, show_digest, allow_legacy):
     cfg = {k:cap["gameplay"]["kv"]["MAPCFG."+k]["value"] for k in MAP_OPTIONS}
     flags = [arg for k,v in cfg.items() for arg in ("--"+k.replace("_","-"),str(v))]
     print(" ".join(flags))
-    out = json.loads(subprocess.check_output([cli,"lakes",str(m["map_seed"]),"--game-seed",
+    out = json.loads(subprocess.check_output([cli,"generate",str(m["map_seed"]),
+                                             "--map",script,"--size",size,
+                                             "--players",str(len(ref["majors"])),
+                                             "--city-states",str(len(ref["minors"])),"--game-seed",
                                              str(m["game_seed"]),"--leader",leader,"--mode",mode,
                                              *flags,"--detail","mapdump"]))
     require(all(out[k] == v for k,v in cfg.items()), "wrong map options")
+    require(out["profile"].startswith(f"XP2:{script}/MAPSIZE_{size.upper()}/"), "wrong CLI script or size")
     for key in ("map_seed","game_seed"):
         require(out[key] == m[key], f"wrong {key}")
     resource_set = "ley-lines" if "secret-societies" in mode.split(",") else "standard"
     require(out["stage"] == "goodies" and out["resource_set"] == resource_set and out["mode"] == mode and
-            (out["width"],out["height"]) == (WIDTH,HEIGHT), "wrong CLI profile")
+            (out["width"],out["height"]) == (width,height), "wrong CLI profile")
     failed = False
     for key in ref.keys() - set(grids):
         if ref[key] != out[key]:
@@ -182,18 +219,18 @@ def check(path, cli, leader, show_digest, allow_legacy):
             failed = True
     ref["startplot"] = cap["gameplay"]["plots_by_column"]["startplot"]
     starts = {plot for pid,plot in out["starts"]}
-    out["startplot"] = [int(i in starts) for i in range(N)]
+    out["startplot"] = [int(i in starts) for i in range(tile_count)]
     changed = set()
     for key in [*grids,"startplot"]:
-        require(len(out[key]) == N, f"wrong CLI length for {key}")
-        diff = [i for i in range(N) if ref[key][i] != out[key][i]]
+        require(len(out[key]) == tile_count, f"wrong CLI length for {key}")
+        diff = [i for i in range(tile_count) if ref[key][i] != out[key][i]]
         if diff:
             i = diff[0]
-            print(f"  {key}: {len(diff)} differences, first i={i} ({i%WIDTH},{i//WIDTH}) "
+            print(f"  {key}: {len(diff)} differences, first i={i} ({i%width},{i//width}) "
                   f"game={ref[key][i]} cpp={out[key][i]}")
             changed.update(diff)
     ok = not (failed or changed)
-    print("PASS" if ok else "FAIL", f"{len(changed)}/{N} differing tiles, {len(grids)+1} columns, "
+    print("PASS" if ok else "FAIL", f"{len(changed)}/{tile_count} differing tiles, {len(grids)+1} columns, "
           f"{sum(ref['resource_count'])} resources, {ref['improvement'].count(9)} huts, "
           f"{len(ref['starts'])} active and {len(ref['hidden_city_state_slots'])} inactive slots")
     return ok
@@ -206,6 +243,8 @@ def main():
     parser.add_argument("--leader", default="random", help="initial selection, before the game draws players")
     parser.add_argument("--digest", action="store_true", help="print CTest reference digests")
     parser.add_argument("--allow-legacy", action="store_true", help="also check old standard v3 without lowlands")
+    parser.add_argument("--direct-setup", action="store_true",
+                        help="allow an absent display list on direct XP2 Secret Societies launches")
     args = parser.parse_args()
     failures = 0
     for source in args.captures:
@@ -214,7 +253,7 @@ def main():
             parser.error(f"no capture.json in {source}")
         for path in files:
             try:
-                failures += not check(path,args.cli,args.leader,args.digest,args.allow_legacy)
+                failures += not check(path,args.cli,args.leader,args.digest,args.allow_legacy,args.direct_setup)
             except (OSError,ValueError,KeyError,IndexError,TypeError,subprocess.CalledProcessError) as exc:
                 print(f"{path}: {exc}",file=sys.stderr)
                 failures += 1

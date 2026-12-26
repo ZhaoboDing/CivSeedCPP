@@ -89,8 +89,38 @@ void world_checkpoint() {
     check(serial.starts == branch.starts && serial.resource == branch.resource &&
           serial.improvement == branch.improvement && serial.rng.map.state() == branch.rng.map.state(),
           "resume through starts and goodies");
-    check(World::distance(59,0) == 1 && World::distance(60,119) == 1 &&
-          World::distance(0,World::N-60) == 37, "wrap X only");
+    check(serial.distance(59,0) == 1 && serial.distance(60,119) == 1 &&
+          serial.distance(0,serial.N-60) == 37, "wrap X only");
+}
+
+void profile_isolation() {
+    MapOptions round, flat;
+    round.size=MapSize::small;
+    round.script=Script::continents;
+    flat=round;
+    flat.script=Script::inlandsea;
+    PlayerSetup custom{"LEADER_ALEXANDER",false,3,0};
+    auto closed=World::generate(12345,8,custom,"resources",nullptr,ResourceSet::standard,flat);
+    auto open=World::generate(12345,8,custom,"resources",nullptr,ResourceSet::standard,round);
+    check(open.W==74 && open.H==46 && closed.N==open.N,"small geometry");
+    check(open.adj(0,World::West)==73 && closed.adj(0,World::West)==-1 &&
+          open.distance(0,73)==1 && closed.distance(0,73)==73,"wrap cache key");
+    check(open.starts.size()==3 && open.players.minors.empty(),"custom roster");
+    auto branch=std::async(std::launch::async,[closed,custom]() mutable {
+        closed.reroll(9,custom);
+        closed.run_until();
+        return closed;
+    });
+    auto direct=World::generate(12345,9,custom,"goodies",nullptr,ResourceSet::standard,flat);
+    auto replay=branch.get();
+    check(direct.starts==replay.starts && direct.resource==replay.resource &&
+          direct.improvement==replay.improvement && direct.rng.map.state()==replay.rng.map.state(),
+          "nonwrapping map reroll");
+    auto profile=MapOptions{};
+    profile.script=Script::mirror;
+    profile.start=1;
+    auto reflected=World::generate(12345,12344,{},"goodies",nullptr,ResourceSet::secret_societies,profile);
+    check(reflected.starts==Grid{379,400,1879,1900,1094,1125,869,1409,1150,1189},"mirrored starts");
 }
 
 void random_players() {
@@ -129,7 +159,7 @@ void resource_sets() {
     check(standard.resource_set() == ResourceSet::standard && standard.players == lines.players &&
           standard.terrain == lines.terrain && standard.feature == lines.feature && standard.lowland == lines.lowland,
           "resource table must not alter players or terrain");
-    for (int i = 0; i < World::N; ++i) {
+    for (int i = 0; i < standard.N; ++i) {
         check(!standard.can_resource(i,World::ley_line) && standard.resource[i] != World::ley_line,
               "absent resource definition");
     }
@@ -198,6 +228,7 @@ int main() try {
     checkpoint();
     parallel_seeds();
     world_checkpoint();
+    profile_isolation();
     random_players();
     resource_sets();
     random_map_options();

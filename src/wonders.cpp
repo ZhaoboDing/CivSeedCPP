@@ -53,7 +53,7 @@ struct Wonders {
         if (r.adjacent_feature >= 0 && !w.any(i,[&](int j){return w.feature[j] == r.adjacent_feature;}))
             return false;
         if (f == 6 || f == 18 || f == 11 || f == 43) {
-            for (int p : frozen) if (w.distance(i,p) <= 8) return false;
+            for (int p : frozen) if (w.distance(i,p) <= std::min(w.N/256,24)) return false;
             if (f != 43) {
                 bool touches = w.any(i,[&](int j){return !w.water(j);});
                 if (f != 11) return touches && far_enough(i);
@@ -150,6 +150,20 @@ void World::add_wonders() {
     rng.map.set_stage("wonders");
     Wonders placement{*this,{},{}};
     for (int i = 0; i < N; ++i) if (feature[i] == ice) placement.frozen.push_back(i);
+    if (options_.script==Script::mirror) {
+        std::vector<std::pair<int,const Rule*>> choices;
+        for (int x : {W/2-1,W/2}) for (int y : {H/2-1,H/2}) {
+            int i=cell(x,y);
+            feature[i]=-1;
+            for (const auto& rule : rules)
+                if (!placement.layout(i,rule).empty()) choices.emplace_back(i,&rule);
+        }
+        if (!choices.empty()) {
+            auto [i,rule]=choices[rng.map.get(choices.size(),"Centered natural wonder")];
+            placement.set(i,*rule);
+        }
+        return;
+    }
     std::array<Grid,std::size(rules)> candidates;
     std::vector<Ranked> choices;
     for (int k = 0; k < static_cast<int>(std::size(rules)); ++k) {
@@ -174,7 +188,7 @@ void World::add_wonders() {
         if (!placement.valid(p,rule,false)) continue;
         placement.set(p,rule);
         centers.push_back(p);
-        if (centers.size() == 3) break;
+        if (int(centers.size()) == size_info().wonders) break;
     }
 }
 
@@ -182,7 +196,7 @@ void World::add_fissures() {
     rng.map.set_stage("fissures");
     int oases = 0, placed = 0;
     for (bool boundary : {true,false}) {
-        if (200*placed >= vegetation_land) break;
+        if (!boundary && 200*placed >= vegetation_land) break;
         Grid candidates;
         for (int i = 0; i < N; ++i) {
             if (impassable(i) || feature[i] >= 0 || water(i)) continue;
@@ -194,6 +208,7 @@ void World::add_fissures() {
             }
             if (feature[i] < 0 && (boundary_distance(i) <= 3) == boundary) candidates.push_back(i);
         }
+        if (!vegetation_land) break;
         shuffle(candidates);
         for (int i : candidates) {
             feature[i] = fissure;
@@ -204,25 +219,29 @@ void World::add_fissures() {
 
 void World::mark_lowlands() {
     std::vector<Ranked> scores;
+    bool primal = options_.script==Script::primordial;
     for (int i = 0; i < N; ++i) {
-        if (terrain[i]%3 || wonder(feature[i]) || !coastal(i)) continue;
-        if (any(i,[&](int j){return lake(j) || wonder_lake(feature[j]) || feature[j] == volcano;})) continue;
+        bool nearby_lake = any(i,[&](int j){return lake(j) || wonder_lake(feature[j]);});
+        if (terrain[i]%3 || wonder(feature[i]) || !(primal && nearby_lake ? !lake(i) : coastal(i))) continue;
+        if ((!primal && nearby_lake) || any(i,[&](int j){return feature[j]==volcano;})) continue;
         if (floodplain(feature[i])) continue;
         int score = 1000;
-        if (feature[i] != marsh) {
+        if (primal || feature[i] != marsh) {
             score = on_river(i) ? 700 : 500;
+            if (primal && nearby_lake && feature[i]!=marsh) score+=250;
             for (int j : neighbors(i)) {
                 if (j < 0) continue;
-                if (water(j) && wonder(feature[j])) { score = 0; break; }
+                if ((primal || water(j)) && wonder(feature[j])) { score = 0; break; }
                 if (feature[j] == marsh || floodplain(feature[j])) score += 50;
-                if (is_hill(j) || is_mountain(j)) score -= 50;
+                if (is_hill(j)) score -= primal ? 25 : 50;
+                if (is_mountain(j)) score -= 50;
                 if (water(j)) score += 50;
             }
         }
         if (score > 0) scores.push_back({i,double(score)});
     }
     highest_first(scores);
-    int n = static_cast<int>(scores.size())*45/100;
+    int n = static_cast<int>(scores.size())*(options_.script==Script::primordial ? 68 : 45)/100;
     for (int i = 1; i <= n; ++i) lowland[scores[i-1].index] = (3*i-1)/n;
 }
 } // namespace civseed

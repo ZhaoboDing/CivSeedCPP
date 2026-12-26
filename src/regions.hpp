@@ -22,7 +22,7 @@ struct Region {
 
 class Regions {
     const World& w;
-    Grid mass = World::grid();
+    Grid mass = w.grid();
     std::vector<Region> majors, minors;
     int fertility(int i, const Region* region = nullptr, bool exclude = false) const;
     bool contains(const Region& r,int i) const {

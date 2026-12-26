@@ -1,13 +1,21 @@
 #include "civseed/world.hpp"
 #include <stdexcept>
+#include <optional>
+#include "civseed/order.hpp"
 
 namespace civseed {
 
 World World::generate(std::uint32_t map_seed, std::uint32_t game_seed,
                       const PlayerSetup& setup, std::string_view until, Trace* trace, ResourceSet resources,
                       MapOptions options) {
+    setup.validate(options);
+    if (options.script != Script::lakes) {
+        World result(map_seed,game_seed,setup,trace,resources,options);
+        result.run_until(until);
+        return result;
+    }
     LakesPrefix prefix(map_seed,game_seed,trace,options);
-    auto resolved = resolve_players(prefix.game_stream(),setup);
+    auto resolved = resolve_players(prefix.game_stream(),setup,options.size);
     prefix.finish();
     World result(prefix,resolved,resources);
     result.run_until(until);
@@ -22,17 +30,18 @@ void World::run_until(std::string_view target) {
 }
 
 bool World::advance() {
+    bool mirror = options_.script==Script::mirror;
     switch (step_) {
     case 0: generate_base(); break;
-    case 1: recalculate(); stamp_continents(); break;
-    case 2: add_volcanoes(); break;
+    case 1: recalculate(); if (!mirror) stamp_continents(); break;
+    case 2: if (!mirror) add_volcanoes(); break;
     case 3: add_rivers(); break;
     case 4: add_lakes(); break;
     case 5: add_features(); break;
-    case 6: add_cliffs(); break;
-    case 7: add_wonders(); break;
-    case 8: add_fissures(); break;
-    case 9: mark_lowlands(); break;
+    case 6: if (mirror) add_wonders(); add_cliffs(); break;
+    case 7: if (!mirror) add_wonders(); break;
+    case 8: if (!mirror) add_fissures(); break;
+    case 9: if (options_.script!=Script::inlandsea) mark_lowlands(); break;
     case 10: add_resources(); break;
     case 11: assign_starts(); break;
     case 12: add_goodies(); break;
@@ -42,15 +51,18 @@ bool World::advance() {
     return true;
 }
 
-const std::array<int,6>& World::neighbors(int i) {
-    static const auto table = [] {
-        std::vector<std::array<int,6>> rows(N);
+HexGrid::HexGrid(MapSize size,bool horizontal)
+    : W(profile(size).width), H(profile(size).height), N(W*H), wraps(horizontal) {
+    thread_local std::array<std::shared_ptr<const Adjacency>,2*sizes.size()> tables;
+    auto& table = tables.at(2*static_cast<unsigned>(size)+wraps);
+    if (!table) {
+        auto rows = std::make_shared<Adjacency>(N);
         for (int j = 0; j < N; ++j)
-            rows[j] = {offset(j,0,1), offset(j,1,0), offset(j,1,-1),
-                       offset(j,0,-1), offset(j,-1,0), offset(j,-1,1)};
-        return rows;
-    }();
-    return table[i];
+            (*rows)[j] = {offset(j,0,1), offset(j,1,0), offset(j,1,-1),
+                          offset(j,0,-1), offset(j,-1,0), offset(j,-1,1)};
+        table = rows;
+    }
+    adjacency_ = table;
 }
 
 void World::shuffle(Grid& indices) {
@@ -63,143 +75,108 @@ void World::shuffle(Grid& indices) {
     }
 }
 
-namespace {
-int shift(const Grid& totals, int radius) {
-    const int n = static_cast<int>(totals.size());
-    int best = World::N + 1, index = 0;
-    for (int i = 0; i < n; ++i) {
-        int sum = 0;
-        for (int j = -radius; j <= radius; ++j) sum += totals[(n+i+j)%n];
-        if (sum < best) {
-            best = sum;
-            index = i;
-        }
-    }
-    return index;
-}
-
-void overlay(Grid& p, const Fractal& f, int pct) {
-    // The Lua layer writes 1..N but adjacency and shifting read 0..N-1.
-    // Preserve the missing slot (-1) as well as the extra cell N.
-    Grid add, cols(World::W), rows(World::H);
-    const int threshold = f.height_from_percent(pct);
-    constexpr int W = World::W, H = World::H;
-    auto land = [&](int j) { return p[j] == World::land; };
-    for (int i = 0; i < World::N; ++i) {
-        int x = i%W, y = i/W;
-        if (p[i+1] != World::ocean) { ++cols[x]; ++rows[y]; }
-        if (f.get_height(x,y) < threshold && !land(i) && !World::any(i,land))
-            add.push_back(i+1);
-    }
-    int dx = shift(cols,W/10), dy = shift(rows,H/15);
-    if (dx || dy) {
-        Grid old = p;
-        for (int i = 0; i <= World::N; ++i)
-            p[i] = old[((i/W+dy)%H)*W + (i%W+dx)%W];
-    }
-    for (int i : add) p[i] = World::land;
-}
-} // namespace
-
 World::World(const LakesPrefix& prefix, const PlayerSetup& setup, ResourceSet resources)
     : World(prefix,Roster{},resources) {
-    players = resolve_players(rng.game,setup);
+    players = resolve_players(rng.game,setup,options_.size);
+    starts.assign(players.majors.size()+players.minors.size(),-1);
 }
 
 void World::reroll(std::uint32_t game_seed, const PlayerSetup& setup) {
     if (stage() == "starts" || stage() == "goodies")
         throw std::logic_error("reroll requires a checkpoint before starting positions");
+    setup.validate(options_);
     Random game = rng.game.restarted(game_seed);
-    players = resolve_players(game,setup);
+    players = resolve_players(game,setup,options_.size);
+    starts.assign(players.majors.size()+players.minors.size(),-1);
     rng.game = game;
 }
 
 World::World(const LakesPrefix& prefix, Roster resolved, ResourceSet resources)
-    : rng(prefix.rng()), players(resolved), resource_set_(resources), options_(prefix.options()),
+    : HexGrid(prefix.options().size), rng(prefix.rng()), players(std::move(resolved)), resource_set_(resources), options_(prefix.options()),
       temperature_(prefix.temperature()), age_(prefix.age()) {
     if (prefix.completed() != LakesPrefix::stages.size())
         throw std::invalid_argument("complete the Lakes prefix before classifying plots");
+    starts.assign(players.majors.size()+players.minors.size(),-1);
     auto f = prefix.fields();
     plots.assign(N+1, ocean);
     plots[0] = -1;
-    overlay(plots,f[0],81+prefix.water_shift());
-    overlay(plots,f[1],88+prefix.water_shift());
-    overlay(plots,f[2],95+prefix.water_shift());
+    overlay(f[0],81+prefix.water_shift());
+    overlay(f[1],88+prefix.water_shift());
+    overlay(f[2],95+prefix.water_shift());
 
     // GeneratePlotTypes shadows the global world age with adjustment 1.
-    const auto& h = f[3];
-    const auto& m = f[4];
-    const int low1 = h.height_from_percent(27), high1 = h.height_from_percent(29);
-    const int low2 = h.height_from_percent(71), high2 = h.height_from_percent(73);
-    const int pass = h.height_from_percent(84), foothill = m.height_from_percent(84);
-    const int peak = m.height_from_percent(91);
-    for (int i = 0; i < N; ++i) {
-        if (plots[i+1] == ocean) continue;
-        int a = h.get_height(i%W,i/W), b = m.get_height(i%W,i/W);
-        if (b >= peak && a < pass) plots[i+1] = mountain;
-        else if (b >= foothill || (a >= low1 && a <= high1) || (a >= low2 && a <= high2))
-            plots[i+1] = hills;
-        else plots[i+1] = land;
-    }
-    rng.map.set_stage("coastal-mountains");
-    columns([&](int i) {
-        if (plots[i+1] == mountain && any(i,[&](int j) { return plots[j] == ocean; })
-            && rng.map.get(10,"Coastal Mountain Removal") < 9) plots[i+1] = hills;
-    });
+    relief(f[3],f[4],1,5,false,11);
     plots.resize(N);
-    Grid choices;
-    int peaks = 0;
-    columns([&](int i) {
-        if (plots[i] == mountain) ++peaks;
-        else if (plots[i] != ocean) choices.push_back(i);
-    });
-    int quota = std::max(0,(static_cast<int>(choices.size())+peaks)/11 - peaks);
-    rng.map.set_stage("lonely-mountains");
-    shuffle(choices);
-    for (int i : choices) {
-        if (i/W == 0 || i/W == H-1) continue;
-        if (any(i,[&](int j) { return plots[j] == ocean || plots[j] == mountain; })) continue;
-        plots[i] = mountain;
-        if (--quota < 0) break; // Lua stops only after exceeding the quota.
-    }
 }
 
 void World::generate_base() {
-    constexpr FieldSpec climate{W,H,3,wrap_x};
+    const FieldSpec climate{W,H,3,fractal_flags()};
     rng.map.set_stage("field6");
     Fractal dry(rng.map,climate);
     rng.map.set_stage("field7");
     Fractal plain(rng.map,climate);
     rng.map.set_stage("field8");
-    Fractal variation(rng.map,climate);
+    bool tilted = options_.script==Script::tilted_axis, primordial = options_.script==Script::primordial;
+    bool terra = options_.script==Script::terra;
+    std::optional<Fractal> variation;
+    if (!tilted) variation.emplace(rng.map,climate);
     const bool hot = temperature_ == 1, cool = temperature_ == 3;
-    int dry_min = dry.height_from_percent(75+16*(temperature_-2));
-    int plain_min = plain.height_from_percent(temperature_ == 2 ? 50 : 44);
-    const double snow_line = hot ? .8+.05 : .8;
-    const double tundra_line = hot ? .65+.1 : cool ? .65-.1*1.5 : .65;
+    int dry_min = dry.height_from_percent(tilted ? 75 : 75+16*(temperature_-2));
+    int plain_min = plain.height_from_percent((temperature_ == 2 || tilted ? 50 : 44)-(primordial ? 6 : 0));
+    const double snow_line = .8+(primordial ? .05 : 0)+(hot ? .05 : 0);
+    const double tundra_line = .65+(primordial ? .1 : 0)+(hot ? .1 : cool ? -.1*1.5 : 0);
     const double desert_line = hot ? .5+.1 : cool ? .5-.1 : .5;
-    for (int i = 0; i < N; ++i) {
+    const double grass_line = .1-(primordial ? .05 : 0)-(temperature_==2 ? 0 : .05);
+    columns([&](int i) {
+        int x=i%W, y=i/W;
+        int radial = tilted ? std::abs(distance(i,cell(W/2,H/2))+rng.map.get(3,"Distance Roll")-2-H/2) : 0;
         if (plots[i] == ocean) {
             terrain[i] = any(i,[&](int j) { return plots[j] != ocean; }) ? coast : deep;
-            continue;
+            return;
         }
-        int x = i%W, y = i/W;
-        double lat = std::abs(H/2-y) / (H/2.0) + (128-variation.get_height(x,y))/1275.0;
+        double lat = tilted ? radial*180.0/H : std::abs(H/2-y)/(H/2.0)+(128-variation->get_height(x,y))/1275.0;
+        if (!tilted) lat=std::clamp(lat,0.,1.);
         int base = grass;
-        if (lat >= snow_line) base = snow;
-        else if (lat >= tundra_line) base = tundra;
-        else if (lat >= .2 && lat < desert_line && dry.get_height(x,y) >= dry_min) base = desert;
-        else if (lat >= (temperature_ == 2 ? .1 : .05) && plain.get_height(x,y) >= plain_min) base = plains;
+        if (lat >= (tilted ? 65 : snow_line)) base = snow;
+        else if (lat >= (tilted ? 50 : tundra_line)) base = tundra;
+        else if (lat >= (tilted ? 10 : .2) && lat < (tilted ? 40 : desert_line) && dry.get_height(x,y) >= dry_min) base = desert;
+        else if (lat >= (tilted ? 9 : grass_line) && plain.get_height(x,y) >= plain_min) base = plains;
+        if ((terra || options_.script==Script::pangaea || options_.script==Script::mirror) && plots[i]==mountain &&
+            any(i,[&](int j){ return plots[j]==ocean; })) plots[i] = hills;
         terrain[i] = base + (plots[i] == mountain ? 2 : plots[i] == hills ? 1 : 0);
-    }
+    });
     rng.map.set_stage("coasts");
     for (int pass = 0; pass < 3; ++pass) {
         Grid shallow;
         columns([&](int i) {
             if (terrain[i] == deep && any(i,[&](int j) { return terrain[j] == coast; })
-                && rng.map.get(4,"add shallows") == 0) shallow.push_back(i);
+                && rng.map.get(terra ? 10 : 4,"add shallows") == 0) shallow.push_back(i);
         });
         for (int i : shallow) terrain[i] = coast;
+    }
+    if (options_.script==Script::mirror) {
+        std::vector<Ranked> quadrants{{0,0},{1,0},{2,0},{3,0}};
+        for (int i=0;i<N;++i)
+            quadrants[(i%W>=W/2)+2*(i/W>=H/2)].score += plots[i]!=ocean;
+        highest_first(quadrants);
+        int source = quadrants[1].index;
+        for (int y=0;y<H/2;++y) for (int x=0;x<W/2;++x) {
+            int j=cell(source%2 ? W-1-x : x,source>=2 ? H-1-y : y);
+            for (int row : {y,H-1-y}) for (int col : {x,W-1-x}) {
+                int i=cell(col,row);
+                plots[i]=plots[j];
+                terrain[i]=terrain[j];
+            }
+        }
+        // In the game #GameInfo.Continents includes every XP2 continent.
+        constexpr int count = 43;
+        int a=rng.map.get(count,"Mirror - Continent #1");
+        int b=rng.map.get(count,"Mirror - Continent #2");
+        if (b==a) b=(a+1)%count;
+        for (int i=0;i<N;++i) {
+            if (water(i) && any(i,[&](int j){return !water(j);})) terrain[i]=coast;
+            if (!water(i)) continent[i]=i%W<=W/2 ? a : b;
+        }
     }
 }
 } // namespace civseed

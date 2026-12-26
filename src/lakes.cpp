@@ -3,15 +3,10 @@
 
 namespace civseed {
 
-void MapOptions::validate() const {
-    for (int value : {world_age,temperature,sea_level,rainfall,resources})
-        if (value < 1 || value > 4) throw std::invalid_argument("map option must be 1..4");
-    if (start < 1 || start > 3) throw std::invalid_argument("start must be 1..3");
-}
-
 LakesPrefix::LakesPrefix(std::uint32_t map_seed, std::uint32_t game_seed, Trace* trace, MapOptions options)
-    : rng_(map_seed,game_seed,trace), options_(options) {
+    : width(profile(options.size).width), height(profile(options.size).height), rng_(map_seed,game_seed,trace), options_(options) {
     options.validate();
+    if (options.script != Script::lakes) throw std::invalid_argument("prefix requires lakes");
     fields_.reserve(5);
 }
 
@@ -28,7 +23,7 @@ void LakesPrefix::resolve_options() {
 }
 
 bool LakesPrefix::advance() {
-    constexpr std::array<FieldSpec, 5> specs{{
+    const std::array<FieldSpec, 5> specs{{
         {width, height, 3, wrap_x, 6, 5},
         {width, height, 4, wrap_x, 7, 6},
         {width, height, 5, wrap_x, 7, 6},

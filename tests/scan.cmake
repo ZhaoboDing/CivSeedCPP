@@ -18,3 +18,15 @@ check_csv("${header}\n9,0,victoria,827,47,13,4,0,0" 0 --count 13 --max-distance 
 check_csv("${header}\n1223,1222,victoria,1907,47,31,1,2,1"
           1223 --count 1 --game-seed 1222 --max-distance 1 --min-horses 2 --min-iron 1)
 check_csv("${header}" 1223 --count 1 --min-iron 2)
+
+# A 74-column map exercises the CSV coordinate conversion and the shared
+# checkpoint. Both paths must report the same seed pair in the two search modes.
+set(continents "${header}\n12343,12344,LEADER_SUNDIATA_KEITA,2551,35,34,26,0,0")
+foreach(command scan scan-games)
+    execute_process(COMMAND "${CLI}" ${command} 12343 --game-seed 12344 --map continents
+        --size small --mode secret-societies --count 1 --threads 2
+        RESULT_VARIABLE status OUTPUT_VARIABLE actual OUTPUT_STRIP_TRAILING_WHITESPACE)
+    if(NOT status EQUAL 0 OR NOT actual STREQUAL continents)
+        message(FATAL_ERROR "unexpected small continents ${command} result\n${actual}")
+    endif()
+endforeach()

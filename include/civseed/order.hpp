@@ -36,6 +36,41 @@ void table_sort(std::vector<T>& a, Less less) {
     partition(partition,0,static_cast<int>(a.size())-1);
 }
 
+// Region and ocean-start candidates use native introsort. Equal scores
+// retain the partition order after the final insertion pass.
+template<class T, class Before>
+void native_sort(std::vector<T>& a, Before before) {
+    auto sort_range = [&](auto&& self, int lo, int hi, int depth) -> void {
+        if (hi-lo<=28) return;
+        if (!depth) {
+            std::make_heap(a.begin()+lo,a.begin()+hi,before);
+            std::sort_heap(a.begin()+lo,a.begin()+hi,before);
+            return;
+        }
+        T x=a[lo], y=a[(lo+hi)/2], z=a[hi-1];
+        if (before(y,x)) std::swap(x,y);
+        if (before(z,y)) y=before(z,x) ? x : z;
+        int l=lo, r=hi-1;
+        for (;;) {
+            while (before(a[l],y)) ++l;
+            while (before(y,a[r])) --r;
+            if (l>=r) break;
+            std::swap(a[l++],a[r--]);
+        }
+        self(self,lo,l,depth-1);
+        self(self,l,hi,depth-1);
+    };
+    int depth=0;
+    for (auto n=a.size();n>1;n/=2) depth+=2;
+    sort_range(sort_range,0,int(a.size()),depth);
+    for (std::size_t i=1;i<a.size();++i) {
+        auto item=a[i];
+        auto j=i;
+        while (j && before(item,a[j-1])) { a[j]=a[j-1]; --j; }
+        a[j]=item;
+    }
+}
+
 struct Ranked {
     int index;
     double score;

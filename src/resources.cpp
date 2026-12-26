@@ -71,15 +71,22 @@ struct Generator {
         w.shuffle(resources);
         int water = 0;
         for (int i = 0; i < w.N; ++i) if (w.terrain[i] == World::coast && !cold(i)) ++water;
-        const double frequency = density() * water * (kind == lux ? 19.33 : 21.7) / 100 / (kind == lux ? 2 : 12);
+        constexpr int amounts[][6] = {{0,0,0,0,0,0},{1,1,1,2,2,2},{1,2,2,2,3,3},{2,2,3,3,4,4}};
+        int water_type=script_info(w.options().script).sea_resources-1;
+        const int amount = kind == lux ? amounts[water_type][int(w.options().size)] : int(water_type!=0);
+        if (!amount) return;
+        bool odd = amount%2;
+        const int passes = (amount+1)/2;
+        const double frequency = density() * water * (kind == lux ? 19.33 : 21.7) / 100 / passes / (kind == lux ? 2 : 12);
         const double factor = target > 30 ? 1.5 : target == 30 ? 3.0 : kind == lux ? 4.0 : 2.5;
-        for (bool high : {true,false}) {
-            const int r = resources.front();
+        for (bool high : {true,false}) for (int k=0;k<passes;++k) {
+            if (k >= int(resources.size())) return;
+            const int r = resources[k];
             const int multiplier = kind == lux ? rules[r].sea : 1;
             int placed = 0;
             w.columns([&](int i) {
-                int lat = std::abs(i/w.W-w.H/2);
-                if ((high ? lat < 7 || lat == 19 : lat == 0 || lat > 6) ||
+                double lat = std::abs(i/w.W-w.H/2)*200.0/w.H;
+                if ((high ? lat <= 35.1 || lat >= 100 : lat == 0 || lat >= 35) ||
                     placed > frequency*multiplier || !w.water(i) || cold(i) || !w.can_resource(i,r)) return;
                 double score = w.rng.map.get(int(15*frequency+300),label) / ((1+adjacent(i))*factor);
                 if (score*multiplier >= 85+5*frequency) {
@@ -87,7 +94,10 @@ struct Generator {
                     ++placed;
                 }
             });
-            if (placed && kind == lux) resources.erase(resources.begin());
+            if (placed) {
+                if (!odd) resources.erase(resources.begin());
+                odd = false;
+            }
         }
     }
     void bonuses(bool sea) {
@@ -113,7 +123,7 @@ struct Generator {
             order.push_back({r,double(entries[order.size()+1])});
         }
         table_sort(order,[](auto a, auto b){ return a.score < b.score; });
-        double factor = density() * available * (100-21.7-19.33) / 100 / total * (sea ? 1.25 : 1);
+        double factor = density() * available * (100-21.7-19.33) / 100 / total * (sea && w.options().script!=Script::inlandsea && w.options().script!=Script::highlands ? 1.25 : 1);
         for (auto [r,score] : order) place(r,int(factor*freq(r)),other,plots);
     }
 };
@@ -129,6 +139,8 @@ bool World::can_resource(int i, int r) const {
 }
 
 void World::add_resources() {
+    bool inland = options_.script==Script::inlandsea || options_.script==Script::highlands;
+    if (options_.script==Script::highlands || options_.script==Script::wetlands) recalculate();
     rng.map.set_stage("resources");
     const int target = options_.resources == 4 ? 26+rng.map.get(9,"Random Resources - Lua")
                                                : 30+3*(options_.resources-2);
@@ -139,10 +151,12 @@ void World::add_resources() {
     Grid luxuries = types(lux,false,resource_set());
     shuffle(luxuries);
     for (const auto& plots : regions) if (!plots.empty()) {
-        int n = std::max(1,int(gen.density() * plots.size() * 19.33 / 100 / 4));
-        for (int k = 0; k < 4; ++k) {
-            int r = luxuries.at(k);
-            luxuries.erase(luxuries.begin()+k);
+        int n = std::max(1,int(gen.density() * plots.size() * 19.33 / 100 / (inland && options_.start!=3 ? 8 : 4)));
+        int index=0;
+        for (int k = 0; k < 4 && !luxuries.empty(); ++k) {
+            int r = luxuries.at(index);
+            luxuries.erase(luxuries.begin()+index);
+            if (++index >= int(luxuries.size())) index = 0;
             gen.place(r,n,lux,plots);
         }
     }
@@ -150,8 +164,8 @@ void World::add_resources() {
 
     rng.map.set_stage("strategics");
     Grid strategic_types = types(strat,false,resource_set());
-    // Two-continent profile has seven average distribution entries.
-    Grid weights(options_.start == 1 ? 2 : 7,1);
+    const auto continents = std::count_if(regions.begin(),regions.end(),[](const Grid& g){ return !g.empty(); });
+    Grid weights(options_.start == 1 ? continents : 7,1);
     shuffle(weights);
     int total = 0;
     for (int r : strategic_types) total += rules[r].land;

@@ -8,7 +8,7 @@ namespace civseed {
 namespace {
 Grid paititi(const World& world) {
     Grid tiles;
-    for (int i = 0; i < World::N; ++i)
+    for (int i = 0; i < world.N; ++i)
         if (world.feature[i] == World::paititi) tiles.push_back(i);
     return tiles;
 }
@@ -26,11 +26,11 @@ std::optional<Hit> evaluate(const Search& q, std::int64_t value, const World* sa
     world.run_until();
     int start = world.starts[0];
     if (start < 0) return std::nullopt;
-    Hit hit{seed,game,world.players.majors[0],start,World::N,0,0};
-    std::array<bool,World::N> seen{};
+    Hit hit{seed,game,world.players.majors[0],start,world.N,0,0};
+    std::vector<bool> seen(world.N);
     for (int i : tiles) {
-        hit.distance = std::min(hit.distance,World::distance(i,start));
-        for (int j : World::neighbors(i)) {
+        hit.distance = std::min(hit.distance,world.distance(i,start));
+        for (int j : world.neighbors(i)) {
             if (j < 0 || seen[j] || world.feature[j] == World::paititi) continue;
             seen[j] = true;
             hit.horses += world.resource[j] == 42;
@@ -44,7 +44,7 @@ std::optional<Hit> evaluate(const Search& q, std::int64_t value, const World* sa
 } // namespace
 
 void Search::validate() const {
-    options.validate();
+    setup.validate(options);
     if (count < 1 || first < INT32_MIN || first > UINT32_MAX ||
         game_seed < INT32_MIN || game_seed > UINT32_MAX ||
         (vary_game ? game_seed : first) + count - 1 > UINT32_MAX)

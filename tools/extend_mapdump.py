@@ -38,6 +38,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--source", type=Path, default=SOURCE)
+    parser.add_argument("--repeat-seeds", action="store_true",
+                        help="capture identical seed pairs again on a new game load in the same process")
     args = parser.parse_args()
     lua = (args.source / "MapDump.lua").read_text(encoding="utf-8")
     if '"LOWLAND"' in lua or '"coastal_lowland"' in lua:
@@ -46,6 +48,16 @@ def main():
         if lua.count(anchor) != 1:
             parser.error(f"incompatible source at {anchor}")
         lua = lua.replace(anchor, anchor + addition)
+    if args.repeat_seeds:
+        # ExposedMembers persists across games. Only reset the capture flags
+        # at gameplay script startup, not on the subsequent UI events.
+        anchor = "    if x ~= nil then x.pending = true end"
+        if lua.count(anchor) != 1:
+            parser.error("incompatible gameplay session flags")
+        lua = lua.replace(anchor, """    if x ~= nil then
+      x.gameplayDone, x.uiDone, x.loadDigestDone = nil, nil, nil
+      x.pending = true
+    end""")
     shutil.copytree(args.source, args.output)
     (args.output / "MapDump.lua").write_bytes(lua.encode("utf-8"))
 

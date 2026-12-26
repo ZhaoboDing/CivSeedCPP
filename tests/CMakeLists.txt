@@ -4,6 +4,8 @@ target_link_libraries(seed_probe PRIVATE civseed)
 add_executable(seed_tests unit.cpp)
 target_link_libraries(seed_tests PRIVATE civseed)
 add_test(NAME unit COMMAND seed_tests)
+add_test(NAME cli_version COMMAND civseed_cli --version)
+set_tests_properties(cli_version PROPERTIES PASS_REGULAR_EXPRESSION "CivSeedCPP ${PROJECT_VERSION}")
 add_test(NAME golden COMMAND ${CMAKE_COMMAND} -DPROBE=$<TARGET_FILE:seed_probe>
          -P ${CMAKE_CURRENT_SOURCE_DIR}/golden.cmake)
 add_test(NAME cli COMMAND civseed_cli lakes-prefix -1 --game-seed -2147483648)
@@ -39,3 +41,17 @@ set_tests_properties(invalid_start invalid_rain invalid_age PROPERTIES WILL_FAIL
 add_test(NAME repeated_mode COMMAND civseed_cli lakes 1 --mode heroes,heroes)
 add_test(NAME empty_mode COMMAND civseed_cli lakes 1 --mode apocalypse,)
 set_tests_properties(repeated_mode empty_mode PROPERTIES WILL_FAIL TRUE)
+
+add_executable(profile_tests profiles.cpp)
+target_link_libraries(profile_tests PRIVATE civseed)
+add_test(NAME profiles COMMAND profile_tests ${CMAKE_CURRENT_SOURCE_DIR}/profiles.txt)
+add_test(NAME live_profiles COMMAND profile_tests ${CMAKE_CURRENT_SOURCE_DIR}/live_profiles.txt --live)
+add_test(NAME bad_map COMMAND civseed_cli generate 1 --map unknown)
+add_test(NAME bad_size COMMAND civseed_cli generate 1 --size unknown)
+add_test(NAME bad_mirror COMMAND civseed_cli generate 1 --map mirror --size large)
+add_test(NAME bad_roster COMMAND civseed_cli players 1 --size duel --players 5)
+set_tests_properties(bad_map bad_size bad_mirror bad_roster PROPERTIES WILL_FAIL TRUE)
+add_test(NAME nondefault_map COMMAND civseed_cli generate 12345 --map continents --size small
+         --players 3 --city-states 0 --until plots)
+set_tests_properties(nondefault_map PROPERTIES PASS_REGULAR_EXPRESSION
+    "XP2:Continents.lua/MAPSIZE_SMALL.*\"width\":74,\"height\":46")

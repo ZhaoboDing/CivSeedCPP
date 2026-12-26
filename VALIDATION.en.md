@@ -1,4 +1,4 @@
-# Validating CivSeedCPP 0.6.1
+# Validating CivSeedCPP
 
 **English** · [简体中文及历次实验记录](VALIDATION.md) · [Usage](README.md)
 
@@ -6,12 +6,64 @@ Run the offline suite after [building the project](README.md#build-from-source).
 
 ```powershell
 ctest --test-dir build --output-on-failure
-ctest --test-dir build -R "^mapdump$" --output-on-failure
+ctest --test-dir build -R "^(live_profiles|mapdump)$" --output-on-failure
 ```
 
-The first command runs all 21 tests. The second runs only the first-turn regression. Neither command needs the game or Python.
+The first command runs the full suite. The second runs the two first-turn regression suites. Neither command needs the game or Python.
 
-## First-turn results
+## First-turn checks across all procedural profiles
+
+**104 games across 103 profiles matched on all 414,600 tiles and all 1,805 starts.** We launched new single-player games on Windows version 1.0.12.74 (1331792) and captured MapDump v3 before moving a unit. The [fixture list](tests/live_profiles.txt) contains the script, size, map seed and in-game digest for every test. The game seed is always one less than the map seed.
+
+The matrix covers 17 scripts at six sizes each plus two Tiny Mirror seeds. We used Simplified Chinese, Ancient Era, Standard speed, Secret Societies alone, default counts, random leaders and city-states, and no duplicate civilizations or leaders. World age, resources, temperature, rainfall and sea level were 1, 3, 2, 2 and 2. Starts were Legendary (3) except on Mirror (mirrored, 1). Each ordinary profile has one seed pair. Other seeds and settings remain outside this sample.
+
+| In-game checks | Matched |
+| --- | ---: |
+| 27 fields including terrain, areas, continents, features, river edges and flows, cliffs, lowlands, resource types and amounts, improvements, fertility and start flags | 414,600 tiles |
+| Resource tiles including 4,435 ley lines | 78,768 |
+| Coastal lowlands across all three levels | 13,987 |
+| Villages | 3,195 |
+| Major and city-state starts, with roster, active IDs and inactive city-state slots checked separately | 722 + 1,083 |
+
+### Findings
+
+- Mirror seeds 12345 and 22 had 1,040 and 980 incorrect continent IDs. The Python proxy reported a table length of zero. The game draws from 43 entries. Correcting the bound and wrapping duplicate IDs fixed both cases. Both games also confirmed the existing banana removal behavior.
+- Pangaea seeds 731025 and 731026 differed on 2,685 and 3,368 tiles. The script compares an area object with a numeric ID, so it never shifts the landmass. Keeping the direction draw and removing the extra row draw and shift restored the subsequent climate, resources and starts.
+- The early capture harness initialized six leader pools before setting player counts. One leader differed on Standard Lakes and another on Large Lakes. We applied player counts first, repeated the first nine cases with their original seeds and checked every active slot in the pre-draw configuration log. Each repeated case counts once.
+
+### Reproduce the checks
+
+```powershell
+ctest --test-dir build -R "^(live_profiles|mapdump)$" --output-on-failure
+python -B tests/check_mapdump.py captures --direct-setup --cli build/civseed.exe
+python -B tests/live_matrix.py captures --config-log GameCoreAppConfig.log
+```
+
+CTest replays the 104 new and 15 earlier digests offline. The Python commands need parsed `capture.json` files and the corresponding local log. Direct single-player launches can omit the Advanced Setup display list. In that case `--direct-setup` requires both gameplay and UI Secret Societies flags and matching GameInfo table fingerprints. To repeat a seed pair in one game process, use `--repeat-seeds` when creating the MapDump copy and collect each batch from a separate log segment. Raw logs, game scripts and saves are excluded.
+
+## Offline comparisons
+
+These offline comparisons used the Python reference with Secret Societies enabled. They covered plot types, map draw counts, available grids at each stage, roster and slot assignments, game RNG state, all 17 final grids and starting plots.
+
+| Cases | Matched | Tiles | Starts |
+| --- | ---: | ---: | ---: |
+| Map seed 12345, game seed 12344, default counts, random leaders, 17 scripts at six sizes plus Tiny Mirror with Standard starts | 103/103 | 412,320 | 1,795 |
+| 77923 / 77922, all 18 scripts on Tiny, Alexander, 3 majors, 4 city-states, five random settings, Standard starts | 18/18 | 41,040 | 126 |
+| Kupe, Standard starts, varied sizes, ocean spawns and Shuffle branches | 9/9 | 25,024 | 110 |
+
+**Both additional Mirror cases now match the game.** With mirrored starts (`--start 1`, the Mirror default), seeds 12345 / 12344 and 22 / 21 matched all ten starts each. Resource types differed on four and six tiles respectively. A temporary build that skipped resource ID 0 (bananas) during start balancing matched both Python snapshots at every stage. The main build includes ID 0 based on the earlier Tiny Lakes first-turn captures. Both Mirror cases in the table use `--start 2`.
+
+Run `ctest --test-dir build -R "^profiles$" --output-on-failure` to check the [103 reference digests](tests/profiles.txt). For development, capture requires the sibling Python project, local game scripts and native components, and an XP2 cache with Secret Societies. The matrix command reuses saved snapshots and captures missing cases in separate processes. These dependencies are confined to reference capture.
+
+```powershell
+python -B tests/profile_reference.py capture Continents standard 12345 build/continents.gz
+python -B tests/profile_reference.py compare build/civseed.exe build/continents.gz --stages
+python -B tests/profile_reference.py matrix build/civseed.exe build/test-matrix --stages
+```
+
+The [capture tool](tests/profile_reference.py) disables horizontal wrapping for Inland Sea and Tilted Axis per their map initialization functions and supplies the missing `TerrainBuilder.SetContinentType` binding for Mirror. The adapter counts the actual continent rows for Mirror. These adaptations apply only to the capture process.
+
+## Tiny Lakes first-turn results
 
 **15 maps, 34,200 tiles and 150 starts matched.** Captures came from Windows version 1.0.12.74 (1331792), single-player Gathering Storm, Tiny Lakes, Ancient Era, Prince, Standard speed, all pools enabled, no duplicate leaders or civilizations, four major players and six city-states. The reference used the Simplified Chinese selection order. Local mods included Quick Deals, a village reward selector, enhanced wonder notifications and MapDump. No units moved and no cities were founded before capture.
 
@@ -45,7 +97,7 @@ The original Python project is [bingyang1132/civ6-seed-scout](https://github.com
 
 Across 21 varied setups, the initial resources, rosters, 2,142 roster draws and 6,159,998 map draws matched the Python reference. Eight Balanced starts differed on the final map. Direct game captures confirmed the C++ results for all eight. The strict [Python comparator](tests/check_random.py) still reports those differences.
 
-The reference environment skipped resource index 0 (bananas) during nearby resource removal. Changing only the [C++ removal condition](src/starts.cpp#L301) from `>= 0` to `> 0` in a temporary build reproduced all 17 Python map arrays and starts for each Alexander case. That build differed from the game on 4, 3, 4, 9, 2 and 6 tiles respectively. For example, on map 120 the game put Yerevan at tile 1355 and a village at 1523. The Python snapshot had them at 1585 and 1883.
+The reference environment skipped resource index 0 (bananas) during nearby resource removal. Changing only the [C++ removal condition](src/starts.cpp#L355) from `>= 0` to `> 0` in a temporary build reproduced all 17 Python map arrays and starts for each Alexander case. That build differed from the game on 4, 3, 4, 9, 2 and 6 tiles respectively. For example, on map 120 the game put Yerevan at tile 1355 and a village at 1523. The Python snapshot had them at 1585 and 1883.
 
 ## Compare a new capture
 

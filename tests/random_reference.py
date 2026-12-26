@@ -17,10 +17,10 @@ def resolver(reference):
     data = rp.Data(db)
     order, info = leader_values.auto(db)
 
-    def resolve(seed, human):
-        players = [{"leader": None} for _ in range(4)]
+    def resolve(seed, human, majors=4, minors=6):
+        players = [{"leader": None} for _ in range(majors)]
         players[0] = {"human": True, "leader": human if human != "random" else None}
-        return rp.resolve(seed, players, 6, data, order)
+        return rp.resolve(seed, players, minors, data, order)
     return resolve, info
 
 

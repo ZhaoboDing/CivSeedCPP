@@ -18,7 +18,9 @@ void floodplains(World& w) {
         for (auto [a,b] : channel)
             for (int p : {a,b})
                 if (std::find(banks.begin(),banks.end(),p) == banks.end()) banks.push_back(p);
-        // Visit unique bank tiles in reverse insertion order, starting at the mouth.
+        // Visit unique bank tiles starting at the mouth.
+        if (w.options().script==Script::inlandsea || w.options().script==Script::highlands || w.options().script==Script::tilted_axis || w.options().script==Script::mirror)
+            std::reverse(banks.begin(),banks.end());
         for (auto it = banks.rbegin(); it != banks.rend(); ++it) {
             if (eligible(*it) >= 0) {
                 run.push_back(*it);
@@ -32,11 +34,35 @@ void floodplains(World& w) {
 
 void place_ice(World& w) {
     constexpr int loss[] = {0,10,20,30,40,55,70,85};
-    constexpr int target = World::N*15/100;
+    const bool tilted = w.options().script==Script::tilted_axis;
+    const double target = w.N*(w.options().script==Script::primordial ? 10 : 15)/100.0/(tilted ? 2 : 1);
     auto adjacent_land = [&](int i) { return w.any(i,[&](int j){return !w.water(j);}); };
     for (int phase = 8; phase > 0; --phase) {
         std::vector<std::pair<int,int>> candidates;
-        for (int i = 0; i < World::N; ++i) {
+        if (tilted) {
+            const int radius = phase==8 ? 4 : 8;
+            for (int x=-radius;x<=radius;++x) for (int y=-radius;y<=radius;++y) {
+                int i = w.offset(w.cell(w.W/2,w.H/2),x,y);
+                if (i<0 || !w.water(i) || w.feature[i]>=0 || w.lake(i)) continue;
+                int n = w.count(i,[&](int j){return w.feature[j]==World::ice;});
+                if (phase==8) {
+                    if (w.rng.map.get(65,"Permanent Ice")<=25*target*.15/16) w.feature[i]=World::ice;
+                } else if (n) {
+                    candidates.emplace_back(w.cell(x,y),n);
+                }
+            }
+            // The script stores an unset index in these phases. The reference
+            // converts it to plot zero, while the adjacency test uses dx,dy.
+            if (!candidates.empty()) {
+                double percent=target*(loss[phase]-loss[phase-1])/candidates.size();
+                for (auto [p,n] : candidates) {
+                    double chance=(percent+10*n)/(p>=0 && adjacent_land(p) ? 5 : 1);
+                    if (w.rng.map.get(100,"Permanent Ice")<=chance) w.feature[0]=World::ice;
+                }
+            }
+            continue;
+        }
+        for (int i = 0; i < w.N; ++i) {
             if (!w.water(i) || w.feature[i] >= 0 || w.lake(i)) continue;
             if (phase == 8) {
                 if ((i < w.W || i >= w.N-w.W) && !adjacent_land(i))
@@ -59,22 +85,30 @@ void place_ice(World& w) {
 
 void World::add_features() {
     rng.map.set_stage("features");
-    int rain = options_.rainfall == 4 ? 1+rng.map.get(3,"Random Rainfall - Lua") : options_.rainfall;
-    int delta = (rain-2)*4;
-    oasis_percent_ = rain-1;
+    const bool shuffled = options_.script==Script::shuffle, tilted = options_.script==Script::tilted_axis;
+    const bool wetlands = options_.script==Script::wetlands, primal = options_.script==Script::primordial;
+    int rain = !shuffled && options_.script!=Script::inlandsea && options_.rainfall==4 ? 1+rng.map.get(3,"Random Rainfall - Lua") : options_.rainfall;
+    if (tilted && options_.rainfall==4) rng.map.get(3,"Random Rainfall - Lua");
+    if (options_.script==Script::inlandsea) rain=2;
+    int delta = shuffled ? rng.map.get(11,"Random Rainfall - Lua")-5 : (rain-2)*4;
+    int marsh_pct = tilted ? 1+rain/2 : (wetlands ? 12 : primal ? 9 : 3)+(delta+6)/2-3;
+    int jungle_pct = tilted ? 40+rain : (wetlands ? 24 : primal ? 60 : 40)+delta;
+    int forest_pct = tilted ? 18+rain : (wetlands ? 27 : 18)+delta;
+    oasis_percent_ = (wetlands ? 2 : 1)+(delta+8)/4-2;
     floodplains(*this);
     place_ice(*this);
     int jungles = 0, forests = 0, marshes = 0, reefs = 0, humid = 0, shallows = 0;
     constexpr std::string_view label = "Resource Placement Score Adjust";
     for (int i = 0; i < N; ++i) {
         if (impassable(i) || feature[i] >= 0) continue;
-        const int lat = std::abs(i/W-H/2);
+        int radial = tilted ? distance(i,cell(W/2,H/2)) : 0;
+        const int lat = tilted ? std::abs(radial-H/2) : std::abs(i/W-H/2);
         auto adjacent = [&](int f) { return count(i,[&](int j){return feature[j] == f;}); };
         if (water(i)) {
-            if (terrain[i] != coast || lake(i) || near_river(i) || lat > 13) continue;
-            if (100*reefs > 9*++shallows) continue;
+            if (terrain[i] != coast || lake(i) || near_river(i) || (tilted ? radial<=(H+9)/10 : lat*2 >= H*.78*.9)) continue;
+            if (100*reefs > (tilted ? 8 : 9)*++shallows) continue;
             constexpr int score[] = {100,125,150,175,175,10000,10000};
-            if (rng.map.get(200,label) >= score[adjacent(reef)] + 3*lat) {
+            if (rng.map.get(200,label) >= score[adjacent(reef)] + 3*(tilted ? (radial-(H+9)/10+1)/2 : lat)) {
                 feature[i] = reef;
                 ++reefs;
             }
@@ -88,13 +122,14 @@ void World::add_features() {
             ++placed;
             return true;
         };
-        if (terrain[i] == grass && plant(marsh,marshes,3+delta/2,vegetation_land)) continue;
-        if (terrain[i] < desert && lat <= 4 && plant(jungle,jungles,40+delta,++humid)) {
+        if (terrain[i] == grass && plant(marsh,marshes,marsh_pct,vegetation_land)) continue;
+        if (terrain[i] < desert && lat*9 <= H && plant(jungle,jungles,jungle_pct,++humid)) {
             terrain[i] = plains + is_hill(i);
             continue;
         }
-        if (terrain[i] < desert || terrain[i]/3 == 3) plant(forest,forests,18+delta,vegetation_land);
+        if (terrain[i] < desert || terrain[i]/3 == 3) plant(forest,forests,forest_pct,vegetation_land);
     }
+    if (tilted) vegetation_land=0;
 }
 
 void World::add_cliffs() {

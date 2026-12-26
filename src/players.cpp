@@ -53,8 +53,22 @@ auto shuffle_states(Random& game) {
 
 std::span<const Bias> start_biases() { return biases; }
 
-Roster resolve_players(Random& game, const PlayerSetup& setup) {
+void PlayerSetup::validate(MapSize size) const {
+    const auto& spec = profile(size);
+    if ((majors != -1 && (majors < 2 || majors > spec.max_majors)) ||
+        minors < -1 || minors > spec.max_minors)
+        throw std::invalid_argument("player counts outside map size limits");
+    if (fixed && (size != MapSize::tiny || (majors != -1 && majors != 4) ||
+                  (minors != -1 && minors != 6)))
+        throw std::invalid_argument("legacy fixed roster requires tiny and 4/6");
+}
+
+Roster resolve_players(Random& game, const PlayerSetup& setup, MapSize size) {
+    setup.validate(size);
+    const auto& spec = profile(size);
     Roster result;
+    result.majors.resize(setup.majors < 0 ? spec.majors : setup.majors);
+    result.minors.resize(setup.minors < 0 ? spec.minors : setup.minors);
     result.fixed = setup.fixed;
     if (setup.fixed) {
         Player human = named(setup.human);
@@ -77,7 +91,7 @@ Roster resolve_players(Random& game, const PlayerSetup& setup) {
     shuffle_states(game);
     game.set_stage("city-state-count");
     auto order = shuffle_states(game);
-    static_assert(std::size(minors) == result.minors.size()+result.hidden.size());
+    result.hidden.resize(order.size()-result.minors.size());
     std::copy_n(order.begin(),result.minors.size(),result.minors.begin());
     std::copy(order.begin()+result.minors.size(),order.end(),result.hidden.begin());
     return result;

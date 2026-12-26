@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <string>
+#include <memory>
 
 namespace civseed {
 
@@ -17,11 +18,50 @@ struct Area {
     bool flat_coast = false;
 };
 
-// Fixed XP2 Tiny profile. Indices grow east, then north. X wraps, Y does not.
-class World {
+// A map owns its dimensions. Copies share only the immutable neighbor table.
+class HexGrid {
+    using Adjacency = std::vector<std::array<int,6>>;
+    std::shared_ptr<const Adjacency> adjacency_;
 public:
-    static constexpr int W = LakesPrefix::width, H = LakesPrefix::height, N = W*H;
-    static Grid grid(int fill = -1) { return Grid(N, fill); }
+    int W, H, N;
+    bool wraps;
+    explicit HexGrid(MapSize size, bool horizontal = true);
+    int fractal_flags() const { return wraps ? wrap_x : 0; }
+    Grid grid(int fill = -1) const { return Grid(N, fill); }
+    int cell(int x, int y) const {
+        if (y<0 || y>=H || (!wraps && (x<0 || x>=W))) return -1;
+        return W*y+(x%W+W)%W;
+    }
+    int axial_x(int i) const { return i%W - i/W/2; }
+    int offset(int i, int dx, int dy) const {
+        const int y = i/W + dy;
+        return cell(axial_x(i) + dx + y/2, y);
+    }
+    static int norm(int q, int r) { return std::max({std::abs(q), std::abs(r), std::abs(q+r)}); }
+    int distance(int i, int j) const {
+        int dx = axial_x(i)-axial_x(j), dy = i/W-j/W;
+        if (!wraps) return norm(dx,dy);
+        return std::min({norm(dx,dy),norm(dx-W,dy),norm(dx+W,dy)});
+    }
+    const std::array<int,6>& neighbors(int i) const { return (*adjacency_)[i]; }
+    int adj(int i, int d) const { return i < 0 ? -1 : neighbors(i)[d]; }
+    bool any(int i, auto predicate) const {
+        for (int j : neighbors(i)) if (j >= 0 && predicate(j)) return true;
+        return false;
+    }
+    int count(int i, auto predicate) const {
+        int n = 0;
+        for (int j : neighbors(i)) if (j >= 0 && predicate(j)) ++n;
+        return n;
+    }
+    void columns(auto visit) const {
+        for (int x = 0; x < W; ++x)
+            for (int y = 0; y < H; ++y) visit(y*W+x);
+    }
+};
+
+class World : public HexGrid {
+public:
     enum Plot { mountain, hills, land, ocean };
     enum Terrain { grass = 0, plains = 3, desert = 6, tundra = 9, snow = 12, coast = 15, deep = 16 };
     enum Feature { flood = 0, ice = 1, jungle = 2, forest = 3, oasis = 4, marsh = 5,
@@ -34,7 +74,8 @@ public:
     int vegetation_land = 0;
     Grid lowland = grid();
     Grid resource = grid(), resource_count = grid(0);
-    Grid starts = Grid(10,-1), improvement = grid();
+    Grid starts, improvement = grid();
+    const SizeInfo& size_info() const { return profile(options_.size); }
     void assign_starts();
     void add_goodies();
     bool fresh(int i) const;
@@ -60,32 +101,6 @@ public:
     ResourceSet resource_set() const { return resource_set_; }
     const MapOptions& options() const { return options_; }
     void reroll(std::uint32_t game_seed, const PlayerSetup& setup = {});
-    static int cell(int x, int y) { return y < 0 || y >= H ? -1 : W*y + (x%W + W)%W; }
-    static int axial_x(int i) { return i%W - i/W/2; }
-    static int offset(int i, int dx, int dy) {
-        const int y = i/W + dy;
-        return cell(axial_x(i) + dx + y/2, y);
-    }
-    static int norm(int q, int r) { return std::max({std::abs(q), std::abs(r), std::abs(q+r)}); }
-    static int distance(int i, int j) {
-        int dx = axial_x(i)-axial_x(j), dy = i/W-j/W;
-        return std::min({norm(dx,dy),norm(dx-W,dy),norm(dx+W,dy)});
-    }
-    static const std::array<int,6>& neighbors(int i);
-    static int adj(int i, int d) { return i < 0 ? -1 : neighbors(i)[d]; }
-    static bool any(int i, auto predicate) {
-        for (int j : neighbors(i)) if (j >= 0 && predicate(j)) return true;
-        return false;
-    }
-    static int count(int i, auto predicate) {
-        int n = 0;
-        for (int j : neighbors(i)) if (j >= 0 && predicate(j)) ++n;
-        return n;
-    }
-    static void columns(auto visit) {
-        for (int x = 0; x < W; ++x)
-            for (int y = 0; y < H; ++y) visit(y*W+x);
-    }
     bool water(int i) const { return terrain[i] >= coast; }
     bool is_mountain(int i) const { return !water(i) && terrain[i]%3 == 2; }
     bool is_hill(int i) const { return !water(i) && terrain[i]%3 == 1; }
@@ -131,6 +146,13 @@ public:
     }
 private:
     World(const LakesPrefix& prefix, Roster resolved, ResourceSet resources);
+    World(std::uint32_t seed, std::uint32_t game, const PlayerSetup&, Trace*, ResourceSet, MapOptions);
+    void shift_plots();
+    void overlay(const Fractal&, int pct, int west=0, int width=0, bool carve=false, int exclusion=0);
+    void relief(const Fractal&, const Fractal&, double age, int extra, bool islands, int ratio);
+    void tectonics(double age, int extra, int ratio, int blend=10, int weight=5, int multiplier=2, bool islands=false);
+    void center_rift();
+    void generate_plots();
     ResourceSet resource_set_;
     MapOptions options_;
     int temperature_, age_, oasis_percent_ = 1;

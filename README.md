@@ -2,15 +2,50 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Validation](VALIDATION.en.md) · [MIT license](LICENSE)
 
-Generate the opening map for **Civilization VI: Gathering Storm** from a map seed and a game seed, or search for starts next to Paititi. CivSeedCPP is a standalone C++20 command-line tool and static library for the **Tiny Lakes** map. It produces JSON maps and CSV search results. It runs without a game installation, game DLLs, Lua, Python or a database.
+Generate a first-turn **Civilization VI: Gathering Storm** map from a map seed and a game seed, or search for starts next to Paititi. Choose a leader, player and city-state counts, and modes including Secret Societies. The standalone C++20 CLI and static library produce JSON maps with resources, coastal lowlands and starting plots, or CSV search results. They run without a game installation, game DLLs, Lua, Python or a database.
+
+| v0.7.0 | Coverage |
+| --- | --- |
+| Generation and search | **18 scripts, 103 map and size combinations**, including Tiny-only Mirror |
+| Batch search | Scan map seeds in parallel, reject maps at the wonder stage and reuse the resource stage across game seeds |
+| [Validation](VALIDATION.en.md) | 104 first-turn game captures passed across all 103 profiles. Another 130 offline Python comparisons passed. |
 
 The original Python project, **[bingyang1132/civ6-seed-scout](https://github.com/bingyang1132/civ6-seed-scout)**, provided the reference for player selection, the map generation pipeline and the MapDump tools used for tile-by-tile comparisons. Thank you to bingyang1132 for making that work available under MIT.
 
+## Maps and sizes
+
+[Windows x64 ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/CivSeedCPP-0.7.0-win64.zip) · [civseed.exe](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/civseed.exe) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/SHA256SUMS.txt)
+
+Extract the Windows x64 ZIP and open PowerShell in the folder containing `civseed.exe`. Run `.\civseed.exe --version` to confirm `CivSeedCPP 0.7.0`. The commands `generate`, `scan` and `scan-games` share map options and default to `--map lakes --size tiny`.
+
+```powershell
+.\civseed.exe generate 12345 --game-seed 12344 --map continents --size standard --mode secret-societies --out continents.json
+.\civseed.exe generate 77923 --game-seed 77922 --map archipelago --size small --players 5 --city-states 8 --leader LEADER_ALEXANDER --until resources --out islands.json
+.\civseed.exe scan 12340 --count 14 --map continents --size small --game-seed 12344 --mode secret-societies --threads 2
+```
+
+All six sizes are available for these 17 Gathering Storm scripts. The [registry](include/civseed/profile.hpp) also accepts exact file names such as `Continents_Islands.lua`. These names select compiled C++ implementations. Inland Sea and Tilted Axis have no horizontal wrap.
+
+`lakes` · `continents` · `pangaea` · `continents-islands` · `seven-seas` · `highlands` · `archipelago` · `inland-sea` · `fractal` · `island-plates` · `primordial` · `small-continents` · `splintered-fractal` · `terra` · `tilted-axis` · `wetlands` · `shuffle`
+
+| Size | Width × height | Default players / city-states | Maximum players / city-states |
+|---|---:|---:|---:|
+| `duel` | 44 × 26 | 2 / 3 | 4 / 6 |
+| `tiny` | 60 × 38 | 4 / 6 | 6 / 10 |
+| `small` | 74 × 46 | 6 / 9 | 10 / 14 |
+| `standard` | 84 × 54 | 8 / 12 | 14 / 18 |
+| `large` | 96 × 60 | 10 / 15 | 16 / 22 |
+| `huge` | 106 × 66 | 12 / 18 | 20 / 24 |
+
+`--players` includes player 0 and requires at least two players. `--city-states 0` disables city-states. The `players` command accepts the same size and count options. The additional multiplayer map `--map mirror` supports Tiny with 2–4 players and 0–6 city-states. Choose mirrored starts with `--start 1` (CLI default for Mirror) or standard starts with `--start 2`.
+
+With Secret Societies, random leaders and default player counts, all 27 fields matched on [414,600 tiles and 1,805 starts](VALIDATION.en.md). We checked one seed pair per ordinary profile and two for Mirror. Fixed world maps, true starts, scenarios and third-party mods are outside this procedural set.
+
 ## Quick start
 
-[Windows x64 ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.6.1/CivSeedCPP-0.6.1-win64.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.6.1/SHA256SUMS.txt) · [Build from source](#build-from-source)
+[Windows x64 ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/CivSeedCPP-0.7.0-win64.zip) · [civseed.exe](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/civseed.exe) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/SHA256SUMS.txt) · [Build from source](#build-from-source)
 
-Extract the v0.6.1 ZIP and open PowerShell in the directory containing `civseed.exe`. Try a short search on map 1223. This checks game seeds 0 through 13 for a Victoria start adjacent to Paititi, with at least two horse tiles next to the wonder.
+Extract the v0.7.0 ZIP and open PowerShell in the directory containing `civseed.exe`. Try a short search on map 1223. This checks game seeds 0 through 13 for a Victoria start adjacent to Paititi, with at least two horse tiles next to the wonder.
 
 ```powershell
 .\civseed.exe scan-games 1223 --game-seed 0 --count 14 --leader victoria --threads 4 --max-distance 1 --min-horses 2
@@ -23,7 +58,7 @@ map_seed,game_seed,leader,start,x,y,distance,horses,iron
 
 The only match is **game seed 5**, starting at **(47, 31)**. To play it, enter both seeds in Advanced Setup and pick Victoria (Age of Steam). Leave the other leaders and city-states random. Match the settings below, especially **New** world age, **Abundant** resources and **Legendary** starts.
 
-## Supported setup
+## Settings for the Tiny Lakes example
 
 | Setting | Value |
 | --- | --- |
@@ -33,7 +68,7 @@ The only match is **game seed 5**, starting at **(47, 31)**. To play it, enter b
 | Selection pools | All enabled, 50 civilizations, 76 leaders and 48 city-states in the reference `zh_Hans_CN` order |
 | Other settings | Barbarians and tribal villages enabled, optional game modes off by default |
 
-All **34,200 tiles and 150 starts** in 15 first-turn captures matched the generator. Thirteen captures include coastal lowland levels. The two oldest lack that field. Other map scripts and sizes are outside this release. A different language, DLC set or mod may change the selection order or rules. See [the tested configurations](VALIDATION.en.md).
+All **34,200 tiles and 150 starts** in 15 first-turn captures matched the generator. Thirteen captures include coastal lowland levels. The two oldest lack that field. Those captures cover Tiny Lakes in v0.6.1. A different language, DLC set or mod may change the selection order or rules. See [the tested configurations](VALIDATION.en.md).
 
 ## Generate maps and rosters
 
@@ -46,7 +81,7 @@ All **34,200 tiles and 150 starts** in 15 first-turn captures matched the genera
 
 `lakes` takes the map seed. The game seed defaults to 0. Both accept integers from −2147483648 through 4294967295, with negative inputs interpreted as 32-bit unsigned values. Keep both seeds when sharing a result. The game seed affects the roster, start biases, resource adjustments and villages.
 
-Omit `--leader` for four random leaders. Use `victoria`, `lincoln` or an [exact `LEADER_*` key](src/player_data.inc) to fix player 0. The other three leaders and six city-states are still drawn from the game seed. `players` takes a game seed directly. Add `--count N` to emit one JSON record per consecutive game seed.
+On Tiny with default counts, omit `--leader` for four random leaders. Use `victoria`, `lincoln` or an [exact `LEADER_*` key](src/player_data.inc) to fix player 0. The other three leaders and six city-states are still drawn from the game seed. `players` takes a game seed directly. Add `--count N` to emit one JSON record per consecutive game seed.
 
 Use `--out` with a new filename or omit it to write to standard output. For a Ninja build, replace `.\civseed.exe` in examples with `.\build\civseed.exe`.
 
@@ -66,7 +101,7 @@ For a second verified example, choose Ambiorix with Dramatic Ages and Zombie Def
 .\civseed.exe lakes 52884706 --game-seed 52884705 --leader LEADER_AMBIORIX --mode "dramatic-ages,zombies" --world-age 4 --resources 4 --start 1 --temperature 4 --rainfall 4 --sea-level 4 --detail mapdump --out gaul.json
 ```
 
-`lakes`, `scan` and `scan-games` accept these options. **Bold** values are defaults. Random choices consume a draw at the corresponding stage, so replacing `4` with the observed value can change the rest of the map.
+`generate`, `lakes`, `scan` and `scan-games` accept these options. **Bold** values are defaults. See the Mirror exception for `--start` above. Random choices consume a draw at the corresponding stage, so replacing `4` with the observed value can change the rest of the map.
 
 | Option | 1 | 2 | 3 | 4 |
 | --- | --- | --- | --- | --- |
@@ -176,7 +211,7 @@ ctest --test-dir build-msvc -C Release --output-on-failure
 .\build-msvc\Release\civseed.exe --help
 ```
 
-CTest runs offline, including the 15 in-game MapDump digests. Pass `-DBUILD_TESTING=OFF` at configure time to build only the library and CLI. The optional Python comparison tools are separate from the build.
+CTest runs offline, including 104 new and 15 earlier in-game MapDump digests. Pass `-DBUILD_TESTING=OFF` at configure time to build only the library and CLI. The optional Python comparison tools are separate from the build.
 
 ## Credits and license
 

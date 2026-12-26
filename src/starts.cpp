@@ -4,14 +4,18 @@ namespace civseed {
 namespace {
 // Map.GetPlotXY ignores the optional range argument. The loops are axial
 // rectangles, with the q offset as the outer index.
-Grid square(int i, int radius, int trim = 0) {
+Grid square(const World& w,int i, int radius, int trim = 0) {
     Grid out;
     for (int x = -radius; x <= radius-trim; ++x)
         for (int y = -radius; y <= radius-trim; ++y) {
-            int j = World::offset(i,x,y);
+            int j = w.offset(i,x,y);
             if (j >= 0) out.push_back(j);
         }
     return out;
+}
+
+bool water_map(const World& w) {
+    return script_info(w.options().script).water_map;
 }
 
 struct Selection {
@@ -19,7 +23,9 @@ struct Selection {
     Grid majors, minors;
     bool adjacent(int i, bool major) const {
         int y = i/w.W;
-        if (major ? (y <= 6 || y > w.H-6) : y == 0) return false;
+        int pct = script_info(w.options().script).border_percent;
+        int border = (w.H*pct+99)/100;
+        if (major ? (border==0 || y <= border || y > w.H-border) : y == 0) return false;
         int block = 0, wet = 0;
         auto snowy = [&](int j){ return w.terrain[j] == 12 || w.terrain[j] == 13; };
         auto dry = [&](int j){ return w.terrain[j] == 6 || w.terrain[j] == 7; };
@@ -31,7 +37,7 @@ struct Selection {
             sand += dry(j);
         }
         int mod = major ? -(w.options().start == 1) : 2;
-        return block < 2+mod && wet+block < 4+mod && wet < 3+mod &&
+        return block < 2+mod+(!major && water_map(w) ? 2 : 0) && (water_map(w) || wet+block < 4+mod) && wet < 3+mod &&
                (major ? snow <= 1+mod && sand <= 2+mod : snow <= 2);
     }
 
@@ -75,10 +81,10 @@ struct Selection {
                     return w.distance(i,j) <= radius;
                 });
             };
-            if (close(majors,major ? 10 : 6)) continue;
+            if (close(majors,major ? 10 : water_map(w) ? 5 : 6)) continue;
             accept(2);
             if (major) {
-                auto nearby = square(i,2);
+                auto nearby = square(w,i,2);
                 if (std::none_of(nearby.begin(),nearby.end(),[&](int j){return w.luxury(w.resource[j]);}))
                     continue;
                 accept(3);
@@ -91,7 +97,7 @@ struct Selection {
             if (!adjacent(i,major)) continue;
             accept(major ? 5 : 4);
             if (w.options().start != 3) {
-                auto nearby = square(i,major ? 2 : 3);
+                auto nearby = square(w,i,major ? 2 : 3);
                 if (std::any_of(nearby.begin(),nearby.end(),[&](int j){return w.wonder(w.feature[j]);}))
                     continue;
             }
@@ -141,7 +147,7 @@ struct Biases {
         auto collect = [&](int radius) {
             for (int p : list) {
                 int value = 0;
-                for (int i : square(p,radius,resource ? 0 : 1)) value += match(i);
+                for (int i : square(w,p,radius,resource ? 0 : 1)) value += match(i);
                 // Terrain excludes the center only for eligibility. Feature
                 // includes it for eligibility but excludes it from the score.
                 if (value <= int(kind == BiasKind::terrain && match(p))) continue;
@@ -201,7 +207,7 @@ struct Biases {
 };
 
 bool place_near(World& w, int p, int r, int radius) {
-    for (int i : square(p,radius)) if (i != p && w.can_resource(i,r) &&
+    for (int i : square(w,p,radius)) if (i != p && w.can_resource(i,r) &&
         std::find(w.starts.begin(),w.starts.end(),i) == w.starts.end()) {
         w.set_resource(i,r);
         return true;
@@ -218,7 +224,7 @@ void legendary(World& w, const Grid& majors) {
         // Hash-vs-index comparisons in the script always miss both existing
         // strategics and nearby luxuries. The latter produces an empty list.
         for (int r : {42,43}) if (!place_near(w,p,r,2)) place_near(w,p,r,3);
-        auto around = square(p,4);
+        auto around = square(w,p,4);
         if (std::any_of(around.begin(),around.end(),[&](int j){return w.continent[j] != w.continent[p];}))
             --luxuries;
         extras += 2*luxuries;
@@ -230,21 +236,21 @@ void legendary(World& w, const Grid& majors) {
         }
     }
 }
-// Lakes uses waterMap=false. Runs cross row boundaries in plot-index order.
-Grid ocean_candidates(const World& w) {
+// Runs cross row boundaries in plot-index order.
+Grid ocean_candidates(const World& w, int k) {
     Grid candidates;
     int run = 0;
     for (int i = 0; i < w.N; ++i) {
         if (w.terrain[i] == w.deep && w.feature[i] == -1) {
-            if (++run > 6) candidates.push_back(i-3);
+            if (++run > 2*k) candidates.push_back(i-k);
         } else run = 0;
     }
     return candidates;
 }
 
 int ocean_start(const World& w, const Grid& candidates, const Grid& land) {
-    for (int radius = 3; radius >= 0; --radius) {
-        int best = -1, farthest = -1;
+    for (int radius = water_map(w) ? 1 : 3; radius >= 0; --radius) {
+        std::vector<Ranked> ranked;
         for (int i : candidates) {
             auto clear = [&] {
                 for (int x = -radius; x <= radius; ++x)
@@ -258,24 +264,71 @@ int ocean_start(const World& w, const Grid& candidates, const Grid& land) {
             if (!clear()) continue;
             int nearest = w.N;
             for (int p : land) if (p >= 0) nearest = std::min(nearest,w.distance(i,p));
-            if (nearest > farthest) { farthest = nearest; best = i; }
+            ranked.push_back({i,double(nearest)});
         }
-        if (best >= 0) return best;
+        native_sort(ranked,[](auto a,auto b){return a.score>b.score;});
+        if (!ranked.empty()) return ranked.front().index;
     }
     return -1;
+}
+void reflect_starts(World& w, int majors) {
+    std::vector<Ranked> origins;
+    const int W=w.W,H=w.H;
+    for (int k=0;k<majors;++k) {
+        int p=w.starts[k];
+        if (p<0) continue;
+        int x=p%W,y=p/W;
+        int dx=x<W/2 ? std::min(W/2-1-x,x) : std::min(x-W/2,W-x);
+        int dy=y<H/2 ? H/2-1-y : y-H/2;
+        origins.push_back({p,double(std::min(dx,dy))});
+    }
+    if (origins.empty()) return;
+    highest_first(origins);
+    int p=origins.front().index;
+    int x=std::min(p%W,W-1-p%W),y=std::min(p/W,H-1-p/W);
+    for (int k=0;k<majors;++k) w.starts[k]=w.cell(k%2 ? W-1-x : x,k>=2 ? H-1-y : y);
+    // The only supported Mirror dimensions are 60 by 38. Candidate pairs
+    // straddle the middle row or column and are tried in script order.
+    constexpr int axes[][4]={{14,18,0,1},{29,9,1,0},{6,19,0,-1},{22,18,0,1},
+                              {30,4,-1,0},{29,14,1,0},{10,19,0,-1},{18,18,0,1},{26,19,0,-1}};
+    int k=majors;
+    auto clear=[&](int i,int n) {
+        for (int j=0;j<n;++j) if (w.starts[j]>=0 && w.distance(i,w.starts[j])<=(j<majors ? 6 : 5)) return false;
+        return true;
+    };
+    Grid old=w.starts;
+    for (auto [cx,cy,dx,dy] : axes) {
+        if (k>=int(w.starts.size())) return;
+        for (int i : {w.cell(cx,cy),w.cell(cx+dx,cy+dy)}) {
+            if (w.water(i) || w.impassable(i) || !clear(i,majors)) continue;
+            w.starts[k++]=i;
+            if (k<int(w.starts.size()))
+                w.starts[k++]=H-2*(i/W)<=2 ? w.cell(W-1-i%W,i/W) : w.cell(i%W,H-1-i/W);
+            break;
+        }
+    }
+    if (k<int(w.starts.size())) for (int i : old) if (i>=0 && clear(i,k)) {
+        w.starts[k++]=i;
+        if (k<int(w.starts.size())) w.starts[k]=w.N-1-i;
+        break;
+    }
 }
 } // namespace
 
 void World::assign_starts() {
     rng.map.set_stage("major-starts");
+    const bool mirror=options_.script==Script::mirror;
+    const bool reflected=mirror && options_.start==1;
     int kupe = -1;
-    for (int i = 0; i < 4; ++i)
-        if (players.majors[i].leader == "LEADER_KUPE") kupe = i;
-    Grid candidates = kupe < 0 ? Grid{} : ocean_candidates(*this);
+    const int major_count = static_cast<int>(players.majors.size());
+    for (int i = 0; i < major_count; ++i)
+        if (!mirror && players.majors[i].leader == "LEADER_KUPE") kupe = i;
+    Grid candidates = kupe < 0 ? Grid{} : ocean_candidates(*this,water_map(*this) ? 1 : 3);
+    const bool ocean_slot = kupe>=0 && (water_map(*this) ? !ocean_candidates(*this,2).empty() : candidates.size()>=8);
     Grid ids;
     std::vector<Player> land_players;
-    for (int i = 0; i < 4; ++i) {
-        if (i == kupe && candidates.size() >= 8) continue;
+    for (int i = 0; i < major_count; ++i) {
+        if (i == kupe && ocean_slot) continue;
         ids.push_back(i);
         land_players.push_back(players.majors[i]);
     }
@@ -287,7 +340,8 @@ void World::assign_starts() {
         if (p >= 0) selection.majors.push_back(p);
     }
     rng.map.set_stage("biases");
-    auto assignments = Biases(*this,land_players,false).assign(selection.majors);
+    auto assignments = reflected ? selection.majors : Biases(*this,land_players,false).assign(selection.majors);
+    assignments.resize(n,-1);
     if (options_.start == 3) {
         rng.map.set_stage("legendary");
         legendary(*this,selection.majors);
@@ -297,7 +351,7 @@ void World::assign_starts() {
             // Live XP2 includes resource 0 (bananas) in the removal pass.
             // Keep the first plot in axial traversal order for ties.
             int remove = -1;
-            for (int j : square(p,3))
+            for (int j : square(*this,p,3))
                 if (resource[j] >= 0 && (remove < 0 || resource[j] < resource[remove])) remove = j;
             if (remove >= 0) set_resource(remove,-1);
             for (int r : {42,43}) if (!place_near(*this,p,r,2)) place_near(*this,p,r,3);
@@ -314,13 +368,14 @@ void World::assign_starts() {
     }
     rng.map.set_stage("minor-starts");
     regions.plan_minors();
-    for (int k = 0; k < regions.minor_count() && selection.minors.size() < 6; ++k) {
+    for (int k = 0; k < regions.minor_count() && selection.minors.size() < players.minors.size(); ++k) {
         int p = selection.select(regions.candidates(false,k),false);
         if (p >= 0) selection.minors.push_back(p);
     }
     rng.map.set_stage("minor-biases");
-    auto minors = Biases(*this,players.minors,true).assign(selection.minors);
-    std::copy(minors.begin(),minors.end(),starts.begin()+4);
+    auto minors = reflected ? selection.minors : Biases(*this,players.minors,true).assign(selection.minors);
+    std::copy(minors.begin(),minors.end(),starts.begin()+major_count);
+    if (reflected) reflect_starts(*this,major_count);
     // The script still attempts water placement after its <8 candidate fallback.
     if (kupe >= 0 && !candidates.empty()) {
         int water_plot = ocean_start(*this,candidates,assignments);

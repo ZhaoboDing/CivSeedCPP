@@ -122,10 +122,15 @@ Regions::Regions(const World& world, unsigned major_count) : w(world) {
         else if (y < it->south) it->south = y;
         else if (y > it->north) it->north = y;
     }
-    std::stable_sort(groups.begin(),groups.end(),[](const auto& a,const auto& b){return a.fertility>b.fertility;});
+    native_sort(groups,[](const auto& a,const auto& b){return a.fertility>b.fertility;});
+    const auto script = w.options().script;
+    const auto& settings = script_info(script);
+    Grid area_sizes(w.N);
+    for (int i=0;i<w.N;++i) if (!w.water_size[i]) ++area_sizes[mass[i]];
+    int largest = int(std::max_element(area_sizes.begin(),area_sizes.end())-area_sizes.begin());
     for (auto r : groups) {
-        if (r.fertility >= 150) majors.push_back(r);
-        else if (r.fertility >= 50) minors.push_back(r);
+        if (r.fertility >= settings.major_fertility && (script!=Script::terra || r.mass==largest)) majors.push_back(r);
+        else if (r.fertility >= settings.minor_fertility) minors.push_back(r);
     }
     divide(majors,major_count);
 }
@@ -157,8 +162,15 @@ Region Regions::chop(Region& r, bool tall, unsigned percent) const {
 void Regions::split(Region r, std::vector<Region>& out) const {
     if (r.divisions < 2) { out.push_back(r); return; }
     bool tall = r.east-r.west <= r.north-r.south;
-    bool thirds = r.divisions == 3 || r.divisions >= 5;
-    unsigned sub = r.divisions < 4 ? 1 : 2;
+    // Each entry is (branching factor, subdivisions of each child).
+    constexpr unsigned plan[][2] = {
+        {},{}, {2,1},{3,1},{2,2},{3,2},{3,2},{2,4},{2,4},{3,3},
+        {3,4},{3,4},{3,4},{2,8},{2,8},{2,8},{2,8},{3,6},{3,6},{2,10},
+        {2,10},{3,8},{3,8},{3,8},{3,8}
+    };
+    if (r.divisions >= std::size(plan)) return;
+    bool thirds = plan[r.divisions][0] == 3;
+    unsigned sub = plan[r.divisions][1];
     auto next = chop(r,tall,thirds ? 33 : 50);
     r.divisions = next.divisions = sub;
     split(r,out);
@@ -173,14 +185,14 @@ void Regions::split(Region r, std::vector<Region>& out) const {
 void Regions::divide(std::vector<Region>& parts, unsigned n) const {
     if (parts.empty()) return;
     for (unsigned i = 0; i < n; ++i) {
-        std::stable_sort(parts.begin(),parts.end(),[](const auto& a,const auto& b){
+        native_sort(parts,[](const auto& a,const auto& b){
             return a.fertility/(a.divisions+1) > b.fertility/(b.divisions+1);
         });
         ++parts.front().divisions;
     }
     std::vector<Region> out;
     for (const auto& r : parts) split(r,out);
-    std::stable_sort(out.begin(),out.end(),[](const auto& a,const auto& b){return a.fertility>b.fertility;});
+    native_sort(out,[](const auto& a,const auto& b){return a.fertility>b.fertility;});
     parts.swap(out);
 }
 
@@ -193,7 +205,7 @@ void Regions::plan_minors() {
             if (contains(r,i)) r.fertility += fertility(i,nullptr,true);
         }
     }
-    divide(minors,6);
+    divide(minors,static_cast<unsigned>(w.players.minors.size()));
 }
 
 std::vector<Ranked> Regions::candidates(bool major, int k) const {

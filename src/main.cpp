@@ -67,7 +67,7 @@ struct FileTrace final : Trace {
 std::string report(std::int64_t seed, std::int64_t game_seed, const LakesPrefix& lakes) {
     std::ostringstream out;
     out << "{\"map_seed\":" << seed << ",\"game_seed\":" << game_seed
-        << ",\"profile\":\"XP2:Lakes.lua/MAPSIZE_TINY/world_age=1\""
+        << ",\"profile\":\"XP2:Lakes.lua/MAPSIZE_" << profile(lakes.options().size).key << "/world_age=1\""
         << ",\"width\":" << lakes.width << ",\"height\":" << lakes.height
         << ",\"calls\":" << lakes.rng().map.calls() << ",\"next_state\":" << lakes.rng().map.state()
         << ",\"game_calls\":" << lakes.rng().game.calls() << ",\"game_state\":" << lakes.rng().game.state()
@@ -114,12 +114,21 @@ void write_players(std::ostream& out, const Roster& roster) {
     };
     group("majors",roster.majors);
     group("minors",roster.minors);
-    out << ",\"ids\":{\"majors\":[0,1,2,3],\"minors\":[4,5,6,7,8,9]},\"barbarians\":true";
+    auto ids = [&](std::size_t first, std::size_t n) {
+        out << '[';
+        for (std::size_t i=0;i<n;++i) { if (i) out << ','; out << first+i; }
+        out << ']';
+    };
+    out << ",\"ids\":{\"majors\":";
+    ids(0,roster.majors.size());
+    out << ",\"minors\":";
+    ids(roster.majors.size(),roster.minors.size());
+    out << "},\"barbarians\":true";
     out << ",\"hidden_city_state_slots\":[";
     if (!roster.fixed) {
         for (std::size_t i = 0; i < roster.hidden.size(); ++i) {
             if (i) out << ',';
-            out << "{\"id\":" << i+10 << ",\"civ\":\"" << roster.hidden[i].civ << "\"}";
+            out << "{\"id\":" << i+roster.majors.size()+roster.minors.size() << ",\"civ\":\"" << roster.hidden[i].civ << "\"}";
         }
     }
     out << ']';
@@ -129,7 +138,7 @@ std::string map_json(const World& w, std::int64_t seed, std::int64_t game_seed, 
                      std::string_view mode) {
     std::ostringstream out;
     out << "{\"map_seed\":" << seed << ",\"game_seed\":" << game_seed
-        << ",\"profile\":\"XP2:Lakes.lua/MAPSIZE_TINY/world_age=" << w.options().world_age << "\"";
+        << ",\"profile\":\"XP2:" << script_info(w.options().script).file << "/MAPSIZE_" << w.size_info().key << "/world_age=" << w.options().world_age << "\"";
     const bool secret = w.resource_set() == ResourceSet::secret_societies;
     out << ",\"mode\":\"" << mode << "\""
         << ",\"resource_set\":\"" << (secret ? "ley-lines" : "standard") << "\"";
@@ -169,7 +178,7 @@ std::string map_json(const World& w, std::int64_t seed, std::int64_t game_seed, 
     grid("improvement",w.improvement);
     if (diagnostics) {
         auto derived = [&](std::string_view name, auto value) {
-            auto values = World::grid();
+            auto values = w.grid();
             for (int i = 0; i < w.N; ++i) values[i] = value(i);
             grid(name,values);
         };
@@ -198,8 +207,14 @@ std::string map_json(const World& w, std::int64_t seed, std::int64_t game_seed, 
 } // namespace
 
 int main(int argc, char** argv) try {
+    if (argc == 2 && std::string_view(argv[1]) == "--version") {
+        std::cout << "CivSeedCPP " << CIVSEED_VERSION << '\n';
+        return 0;
+    }
     if (argc < 2 || std::string_view(argv[1]) == "--help") {
-        std::cout << "Usage: civseed lakes MAP_SEED [--game-seed N] [--until STAGE]\n"
+        std::cout << "Usage: civseed generate MAP_SEED [--map NAME] [--size SIZE] [--players N] [--city-states N]\n"
+                     "       civseed --version\n"
+                     "       civseed lakes MAP_SEED [--game-seed N] [--until STAGE]\n"
                      "       civseed players GAME_SEED [--count N]\n"
                      "       civseed lakes-prefix MAP_SEED\n"
                      "       civseed scan MAP_SEED --count N [--threads N] [--game-seed N]\n"
@@ -210,19 +225,24 @@ int main(int argc, char** argv) try {
                      "Maps and scans: --mode standard (default) or comma-separated modes:\n"
                      "    secret-societies,apocalypse,zombies,dramatic-ages,heroes\n"
                      "Legacy spelling: --resource-set standard|ley-lines\n"
-                     "Final lakes maps: [--detail basic|mapdump] (basic by default)\n"
+                     "Final maps: [--detail basic|mapdump] (basic by default)\n"
                      "Both scans emit CSV for Paititi. scan-games varies the game seed on one map.\n"
-                     "XP2 Tiny Lakes 60x38 defaults: --world-age 1 --temperature 2 --sea-level 2\n"
+                     "Sizes: duel tiny (default) small standard large huge\n"
+                     "XP2 defaults: --world-age 1 --temperature 2 --sea-level 2\n"
                      "    --rainfall 2 --resources 3 --start 3 (1..3, 4=random except start)\n"
-                     "Default: 4 random leaders and 6 city-states. A named leader fixes slot 0.\n"
+                     "Roster counts default to the map size. A named leader fixes slot 0.\n"
                      "--roster fixed selects the v0.2 test lineup. lakes-prefix ignores rosters.\n"
                      "lakes-prefix emits only the first five height fields.\n"
-                     "lakes stages (default goodies):";
+                     "Map stages (default goodies):";
         for (auto name : World::stages) std::cout << ' ' << name;
+        std::cout << '\n';
+        std::cout << "Maps (generate, scan, scan-games):";
+        for (const auto& script : scripts) std::cout << ' ' << script.name;
         std::cout << '\n';
         return argc < 2 ? 2 : 0;
     }
-    const bool full = std::string_view(argv[1]) == "lakes";
+    const bool generate = std::string_view(argv[1]) == "generate";
+    const bool full = generate || std::string_view(argv[1]) == "lakes";
     const bool vary_game = std::string_view(argv[1]) == "scan-games";
     const bool scan = vary_game || std::string_view(argv[1]) == "scan";
     const bool players = std::string_view(argv[1]) == "players";
@@ -238,11 +258,16 @@ int main(int argc, char** argv) try {
     bool diagnostics = false;
     bool mode_given = false;
     std::string_view mode = "standard";
+    bool start_given = false;
     const char *output = nullptr, *trace_path = nullptr;
     for (int i = 3; i < argc; i += 2) {
         if (i+1 == argc) throw std::invalid_argument("missing option value");
         std::string_view opt(argv[i]);
-        if (opt == "--out") output = argv[i+1];
+        if (opt == "--size") query.options.size = parse_size(argv[i+1]);
+        else if ((generate || scan) && opt == "--map") query.options.script = parse_script(argv[i+1]);
+        else if ((full || scan || players) && opt == "--players") setup.majors = nonnegative(argv[i+1]);
+        else if ((full || scan || players) && opt == "--city-states") setup.minors = nonnegative(argv[i+1]);
+        else if (opt == "--out") output = argv[i+1];
         else if (opt == "--trace" && !scan) trace_path = argv[i+1];
         else if (opt == "--threads" && scan) query.threads = nonnegative(argv[i+1]);
         else if (opt == "--count" && (scan || players)) query.count = nonnegative(argv[i+1]);
@@ -256,7 +281,7 @@ int main(int argc, char** argv) try {
         else if ((full || scan) && opt == "--sea-level") query.options.sea_level = nonnegative(argv[i+1]);
         else if ((full || scan) && opt == "--rainfall") query.options.rainfall = nonnegative(argv[i+1]);
         else if ((full || scan) && opt == "--resources") query.options.resources = nonnegative(argv[i+1]);
-        else if ((full || scan) && opt == "--start") query.options.start = nonnegative(argv[i+1]);
+        else if ((full || scan) && opt == "--start") { start_given=true; query.options.start = nonnegative(argv[i+1]); }
         else if (opt == "--detail" && full) {
             std::string_view value(argv[i+1]);
             if (value != "basic" && value != "mapdump")
@@ -303,6 +328,7 @@ int main(int argc, char** argv) try {
         else throw std::invalid_argument("unknown option (see --help)");
     }
 
+    if (query.options.script==Script::mirror && !start_given) query.options.start=1;
     if (setup.fixed && !human_given) setup.human = "lincoln";
     if (diagnostics && until != "goodies")
         throw std::invalid_argument("mapdump detail requires the final stage");
@@ -325,7 +351,7 @@ int main(int argc, char** argv) try {
             FileTrace trace(trace_path);
             for (auto g = seed; g < seed+query.count; ++g) {
                 Random rng(static_cast<std::uint32_t>(g),Stream::game,trace_path ? &trace : nullptr);
-                auto roster = resolve_players(rng,setup);
+                auto roster = resolve_players(rng,setup,query.options.size);
                 std::ostringstream row;
                 row << "{\"game_seed\":" << g;
                 write_players(row,roster);
@@ -340,7 +366,7 @@ int main(int argc, char** argv) try {
         scan_paititi(query,[&](const Hit& hit) {
             std::ostringstream row;
             row << hit.seed << ',' << hit.game_seed << ',' << leader_name(hit.human) << ','
-                << hit.start << ',' << hit.start%World::W << ',' << hit.start/World::W << ','
+                << hit.start << ',' << hit.start%profile(query.options.size).width << ',' << hit.start/profile(query.options.size).width << ','
                 << hit.distance << ',' << hit.horses << ',' << hit.iron << '\n';
             write(row.view());
         });
@@ -359,7 +385,7 @@ int main(int argc, char** argv) try {
         data = map_json(World::generate(map,game,setup,until,log,query.resource_set,query.options),
                         seed,game_seed,diagnostics,mode);
     } else {
-        LakesPrefix lakes(map,game,log);
+        LakesPrefix lakes(map,game,log,query.options);
         lakes.finish();
         data = report(seed,game_seed,lakes);
     }

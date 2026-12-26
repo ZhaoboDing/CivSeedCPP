@@ -8,6 +8,7 @@ import sys
 
 HOOKS = """
 local function observe(owner, key, name)
+  if not owner or not owner[key] then return end
   local f = owner[key]
   owner[key] = function(...)
     local result = f(...)

@@ -13,7 +13,7 @@ struct Search {
     ResourceSet resource_set = ResourceSet::standard;
     MapOptions options;
     int count = 0, threads = 1;
-    int max_distance = World::N, min_horses = 0, min_iron = 0;
+    int max_distance = 65535, min_horses = 0, min_iron = 0;
     void validate() const;
 };
 
