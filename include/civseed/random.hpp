@@ -45,6 +45,7 @@ public:
 
 private:
     friend struct detail::BatchItem;
+    friend class Fractal;
     std::uint32_t state_;
     std::uint64_t calls_ = 0;
     Stream stream_;

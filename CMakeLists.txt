@@ -17,6 +17,19 @@ add_library(civseed STATIC src/batch.cpp src/fractal.cpp src/ridges.cpp src/lake
     src/terrain.cpp src/maps.cpp src/continents.cpp src/rivers.cpp src/features.cpp src/wonders.cpp
     src/resources.cpp src/starts.cpp src/regions.cpp src/region_filter.cpp)
 target_include_directories(civseed PUBLIC include)
+option(CIVSEED_AVX2 "Build the runtime-dispatched x64 AVX2 ridge kernel" ON)
+if(CIVSEED_AVX2 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|x64)$"
+   AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64"
+   AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "ARM" AND (MSVC OR CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang"))
+    target_sources(civseed PRIVATE src/ridges_avx2.cpp)
+    target_compile_definitions(civseed PRIVATE CIVSEED_HAS_AVX2)
+    # Keep dispatch and the scalar path safe on older CPUs.
+    if(MSVC)
+        set_source_files_properties(src/ridges_avx2.cpp PROPERTIES COMPILE_OPTIONS /arch:AVX2)
+    else()
+        set_source_files_properties(src/ridges_avx2.cpp PROPERTIES COMPILE_OPTIONS -mavx2)
+    endif()
+endif()
 option(CIVSEED_D3D11 "Enable Windows DirectCompute batch backend" ${WIN32})
 if(CIVSEED_D3D11)
     if(NOT WIN32)

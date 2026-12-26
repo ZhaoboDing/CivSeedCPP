@@ -60,11 +60,12 @@ void World::recalculate() {
 
 namespace {
 constexpr int outside = -1, unclaimed = -2;
+// The engine's BFS tie order differs from the normal direction enum.
+constexpr int flood_order[]{0,4,2,3,1,5};
 void spread(const World& w, Grid& labels, Grid& queue, int target) {
-    // Engine BFS uses a different tie order from the normal direction enum.
     for (std::size_t k = 0; k < queue.size(); ++k) {
         int i = queue[k];
-        for (int d : {0,4,2,3,1,5}) {
+        for (int d : flood_order) {
             int j = w.adj(i,d);
             if (j < 0 || labels[j] != target) continue;
             labels[j] = labels[i];
@@ -75,6 +76,63 @@ void spread(const World& w, Grid& labels, Grid& queue, int target) {
 
 bool edge(const World& w, const Grid& g, int i) {
     return w.any(i,[&](int j) { return g[j] == outside; });
+}
+
+// Incremental farthest-point selection, adapted from legengen/Civ6SeedLab-CPP
+// (MIT). The old multi-source BFS started with the boundary, then the centers
+// in insertion order. At equal depth an earlier source always visits first.
+Grid select_centers(const World& w, const Grid& mask, int parts) {
+    Grid seeds, queue;
+    queue.reserve(2*w.N);
+    Grid distance(w.N,outside);
+    std::vector<unsigned char> owner(w.N);
+    for (int i=0;i<w.N;++i) if (mask[i]==unclaimed) {
+        if (edge(w,mask,i)) {
+            distance[i]=0;
+            queue.push_back(i);
+        } else distance[i]=w.N;
+    }
+    if (queue.empty()) return seeds;
+
+    struct Wave { std::size_t begin, end; };
+    std::vector<Wave> waves;
+    waves.reserve(parts);
+    for (int t=0;t<parts;++t) {
+        const auto begin=t ? queue.size() : 0;
+        if (t) {
+            const int seed=seeds.back();
+            if (!distance[seed]) break; // thin landmass, all cells on the boundary
+            distance[seed]=0;
+            owner[seed]=static_cast<unsigned char>(t);
+            queue.push_back(seed);
+        }
+        for (std::size_t k=begin;k<queue.size();++k) {
+            const int i=queue[k], next=distance[i]+1;
+            for (int d:flood_order) {
+                const int j=w.adj(i,d);
+                // A tie belongs to the old wave. Beyond it this wave cannot
+                // improve the distance along the same path either.
+                if (j<0 || distance[j]<=next) continue;
+                distance[j]=next;
+                owner[j]=static_cast<unsigned char>(t);
+                queue.push_back(j);
+            }
+        }
+        waves.push_back({begin,queue.size()});
+        // Only the last surviving visit of each wave can be the old BFS
+        // tail. Among equally distant tails, take the later wave.
+        int last=-1;
+        for (int r=0;r<=t;++r) {
+            auto& wave=waves[r];
+            while (wave.end>wave.begin && owner[queue[wave.end-1]]!=r) --wave.end;
+            if (wave.end==wave.begin) continue;
+            const int i=queue[wave.end-1];
+            if (last<0 || distance[i]>=distance[last]) last=i;
+        }
+        if (t && !distance[last]) break; // only previously selected sources remain
+        seeds.push_back(last);
+    }
+    return seeds;
 }
 } // namespace
 
@@ -123,24 +181,7 @@ void World::stamp_continents() {
             g.assign(N,outside);
             for (int i = 0; i < N; ++i)
                 if (matches(i) || (!water(i) && this->count(i,matches) >= 5)) g[i] = unclaimed;
-            // Farthest point from the boundary and all previously chosen seeds.
-            Grid q,tmp;
-            q.reserve(N+parts);
-            for (int i=0;i<N;++i)
-                if (g[i]==unclaimed && edge(*this,g,i)) q.push_back(i);
-            // The boundary is fixed. Preserve its order ahead of the growing
-            // seed suffix, including duplicate seeds on a thin landmass.
-            const auto edges=q.size();
-            while (static_cast<int>(seeds.size()) < parts) {
-                tmp=g;
-                q.resize(edges);
-                q.insert(q.end(),seeds.begin(),seeds.end());
-                if (q.empty()) break;
-                for (int i : q) tmp[i] = 0;
-                spread(*this,tmp,q,unclaimed);
-                if (std::find(seeds.begin(),seeds.end(),q.back()) != seeds.end()) break;
-                seeds.push_back(q.back());
-            }
+            seeds=select_centers(*this,g,parts);
         }
         if (seeds.empty()) {
             if (areas[slot].mountains) continue;

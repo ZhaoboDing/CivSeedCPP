@@ -3,8 +3,7 @@
 #include "ridge_work.hpp"
 
 namespace civseed::detail {
-constexpr int pixels = 128*64, max_plates = 40;
-struct Jump { std::uint32_t mul, add; };
+constexpr int pixels = 128*64;
 struct PackedPlate { int x,y,bias,meta; };
 struct Packet {
     std::uint32_t state, count, flags, blend, weight;

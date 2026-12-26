@@ -3,16 +3,38 @@
 #include <algorithm>
 #include <cstdlib>
 #include <stdexcept>
+#if defined(CIVSEED_HAS_AVX2) && defined(_MSC_VER)
+#include <intrin.h>
+#endif
 
 namespace civseed {
 namespace {
 using detail::Plate;
 
+#ifdef CIVSEED_HAS_AVX2
+bool avx2_available() {
+#ifdef _MSC_VER
+    int info[4];
+    __cpuid(info,0);
+    if (info[0]<7) return false;
+    __cpuidex(info,1,0);
+    constexpr int required=(1<<27)|(1<<28); // OSXSAVE and AVX
+    if ((info[2]&required)!=required || (_xgetbv(0)&6)!=6) return false;
+    __cpuidex(info,7,0);
+    return (info[1]&(1<<5))!=0;
+#else
+    return __builtin_cpu_supports("avx2");
+#endif
+}
+#endif
+
 int distance(int dx, int dy) {
     return std::max({std::abs(dx), std::abs(dy), std::abs(dx + dy)});
 }
 
-int direction(int dx, int dy) {
+} // namespace
+
+int detail::ridge_direction(int dx, int dy) {
     if (!dx && !dy) return -1;
     // Asymmetric sector boundaries measured in axial coordinates.
     if (dx > 0) {
@@ -22,8 +44,6 @@ int direction(int dx, int dy) {
     if (dx*dx > 3*dy*dy) return 4;
     return dy > 0 ? 5 : 3;
 }
-
-} // namespace
 
 std::vector<Plate> detail::place(Random& rng, int nx, int ny, int count) {
     std::vector<Plate> plates;
@@ -53,6 +73,18 @@ void Fractal::build_ridges(Random& rng, RidgeSpec spec) {
     if (a < 0 || b < 0 || a + b == 0)
         throw std::invalid_argument("invalid ridge weights");
     const auto plates = detail::place(rng, nx_, ny_, spec.plates);
+#ifdef CIVSEED_HAS_AVX2
+    static const bool avx2 = avx2_available();
+    if (avx2 && !rng.trace_ && spec.flags && nx_==2*ny_ && (ny_==32 || ny_==64)
+        && plates.size()<=detail::max_plates && a+b<=16) {
+        detail::ridge_avx2(data_.data(),nx_,ny_,spec,plates,rng.state());
+        const auto draws=std::uint32_t(nx_*ny_*plates.size());
+        rng.state_=detail::Jump::after(draws)(rng.state_);
+        rng.calls_+=draws;
+        update_levels();
+        return;
+    }
+#endif
     for (int x = 0; x < nx_; ++x) {
         for (int y = 0; y < ny_; ++y) {
             int first = 1 << 30, second = first;
@@ -62,7 +94,7 @@ void Fractal::build_ridges(Random& rng, RidgeSpec spec) {
                 if (spec.flags) {
                     d += p.bias + rng.get(3, "Ridge Gen 8");
                     if (p.strength) {
-                        const int side = direction(dx,dy);
+                        const int side = detail::ridge_direction(dx,dy);
                         if (side == p.direction) d += p.strength;
                         else if (side >= 0 && (side+3) % 6 == p.direction) d -= p.strength;
                     }

@@ -17,12 +17,7 @@ std::unique_ptr<TerrainDevice> create_terrain(int, const Search&, bool) {
 
 void BatchItem::skip(Random& rng, std::uint32_t draws) {
     rng.calls_+=draws;
-    std::uint32_t a=1103515245u,b=12345u;
-    for (;draws;draws>>=1) {
-        if (draws&1) rng.state_=rng.state_*a+b;
-        b*=a+1;
-        a*=a;
-    }
+    rng.state_=Jump::after(draws)(rng.state_);
 }
 
 namespace {

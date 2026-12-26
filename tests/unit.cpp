@@ -2,6 +2,7 @@
 
 #include <future>
 #include <iostream>
+#include <numeric>
 #include <stdexcept>
 
 namespace {
@@ -56,6 +57,80 @@ void validation() {
     check(f.height_from_percent(-1)==0 && f.height_from_percent(101)==255, "percent clamp");
     Fractal tiny(rng, {1,1,1,wrap_x|wrap_y,0,0});
     rejects<std::runtime_error>([&] { tiny.build_ridges(rng, {3,1,10,5}); });
+}
+
+void ridge_equivalence() {
+    // A trace forces the scalar path so every draw remains observable.
+    struct Counter : Trace {
+        std::uint64_t draws=0;
+        void record(const Draw& d) override {
+            check(d.call==++draws,"ridge trace order");
+        }
+    };
+    for (int power:{5,6}) for (unsigned seed:{0u,12345u,0x80000000u,UINT32_MAX}) {
+        Random init(seed);
+        Fractal original(init,{84,54,3,wrap_x,power+1,power});
+        for (RidgeSpec spec: {RidgeSpec{4,1,1,2}, {13,1,10,5}, {7,1,10,1},
+                              {3,1,0,1}, {4,1,16,0}, {4,1,INT32_MAX,3}, {4,0,1,2}}) {
+            auto scalar=original, fast=original;
+            Counter trace;
+            Random a(init.state(),Stream::map,&trace), b(init.state());
+            scalar.build_ridges(a,spec);
+            fast.build_ridges(b,spec);
+            check(std::ranges::equal(scalar.grid(),fast.grid()),"ridge heights and border");
+            check(trace.draws==a.calls() && a.calls()==b.calls() && a.state()==b.state(),"ridge RNG");
+            for (int i=1;i<100;++i)
+                check(scalar.height_from_percent(i)==fast.height_from_percent(i),"ridge histogram");
+        }
+    }
+}
+
+void continent_equivalence() {
+    MapOptions options;
+    options.size=MapSize::huge;
+    // Single landmass with ties, wraparound, all-boundary or no-boundary.
+    for (auto script:{Script::lakes,Script::inlandsea}) {
+        options.script=script;
+        auto w=World::generate(345002,1,PlayerSetup{},"plots",nullptr,ResourceSet::standard,options);
+        for (int height:{1,3,17,52,w.H}) {
+            for (int i=0;i<w.N;++i)
+                w.terrain[i]=i/w.W<height ? World::grass : World::deep;
+            w.continent=w.grid();
+            w.recalculate();
+            auto expected_rng=w.rng.map;
+            Grid ids(43);
+            std::iota(ids.begin(),ids.end(),0);
+            for (int i=0;i<43;++i) std::swap(ids[i],ids[i+expected_rng.get(43-i,"")]);
+
+            // Reference algorithm restarts a full multi-source BFS per pick.
+            Grid boundary, centers;
+            for (int i=0;i<w.N;++i)
+                if (!w.water(i) && w.any(i,[&](int j){return w.water(j);})) boundary.push_back(i);
+            auto fill=[&](Grid& queue,Grid& labels) {
+                for (std::size_t k=0;k<queue.size();++k) for (int d:{0,4,2,3,1,5}) {
+                    int j=w.adj(queue[k],d);
+                    if (j<0 || w.water(j) || labels[j]>=0) continue;
+                    labels[j]=labels[queue[k]];
+                    queue.push_back(j);
+                }
+            };
+            for (int n=0;n<w.size_info().continents && !boundary.empty();++n) {
+                Grid q=boundary, visited=w.grid();
+                q.insert(q.end(),centers.begin(),centers.end());
+                for (int i:q) visited[i]=0;
+                fill(q,visited);
+                if (std::ranges::find(centers,q.back())!=centers.end()) break;
+                centers.push_back(q.back());
+            }
+            auto expected=w.grid();
+            if (centers.empty()) centers.push_back(0);
+            for (std::size_t i=0;i<centers.size();++i) expected[centers[i]]=ids[i];
+            fill(centers,expected);
+            w.stamp_continents();
+            check(w.continent==expected && w.rng.map.state()==expected_rng.state() &&
+                  w.rng.map.calls()==expected_rng.calls(),"incremental continent selection");
+        }
+    }
 }
 
 void checkpoint() {
@@ -225,6 +300,8 @@ void parallel_seeds() {
 int main() try {
     streams();
     validation();
+    ridge_equivalence();
+    continent_equivalence();
     checkpoint();
     parallel_seeds();
     world_checkpoint();
