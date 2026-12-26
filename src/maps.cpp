@@ -392,9 +392,11 @@ void World::generate_plots(detail::RidgeWork& work) {
         bool accepted=single ? largest>=total*.84 :
             id==terra ? largest>=total*.55 && largest<=total*.648 :
             largest<=total*(small ? .34 : tilted ? .50 : .64);
-        if (accepted) landmasses.assign_areas(*this);
+        if (accepted) {
+            landmasses.assign_areas(*this,true);
+            break;
+        }
         landmasses.water_sizes(*this);
-        if (accepted) break;
     }
     if (single) {
         tectonics(age,4,0,10,1);

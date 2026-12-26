@@ -26,16 +26,26 @@ public:
     template<class Cells>
     void build(const HexGrid& grid, const Cells& kind) {
         runs.clear();
-        runs.reserve(grid.N/3);
         const int width=grid.W;
+        // Record the ends before linking runs. The conditional increment
+        // avoids a data-dependent loop exit for every change of terrain.
+        Grid ends(grid.N);
+        int count=0;
+        for (int y=0;y<grid.H;++y) {
+            int end=(y+1)*width;
+            for (int i=end-width+1;i<end;++i) {
+                ends[count]=i;
+                count+=kind[i]!=kind[i-1];
+            }
+            ends[count++]=end;
+        }
+        runs.reserve(count);
         int previous=0;
         for (int y=0;y<grid.H;++y) {
             int row=int(runs.size()), above=previous;
             const int begin=y*width, end=begin+width;
             for (int i=begin;i<end;) {
-                int j=i+1;
-                while (j<end && kind[j]==kind[i]) ++j;
-                int k=int(runs.size());
+                int k=int(runs.size()), j=ends[k];
                 runs.push_back({i,j,k,j-i});
                 if (y) {
                     // Previous row overlaps [x-1,x] for even y and [x,x+1] for odd y.
@@ -77,6 +87,6 @@ public:
             std::fill(w.water_size.data()+i,w.water_size.data()+end,w.water(i) ? size : 0);
         });
     }
-    void assign_areas(World& w) const;
+    void assign_areas(World& w, bool update_water) const;
 };
 } // namespace civseed::detail

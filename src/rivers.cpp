@@ -302,15 +302,12 @@ void World::add_lakes() {
     case Script::inlandsea: limit=(limit+1)/2; break;
     default: break;
     }
-    // The mirror script erases river edges during reflection. The others
-    // only flood plots with no river, so the bank mask remains valid.
-    const bool mirror=options_.script==Script::mirror;
-    auto banks=mirror ? std::vector<unsigned char>{} : detail::banks(*this);
-    auto bank=[&](int i){return mirror ? on_river(i) : banks[i]!=0;};
-    auto candidate = [&](int i) {
-        return !water(i) && !bank(i) && !coastal(i) && feature[i] != volcano && !any(i,bank);
-    };
     if (options_.script==Script::mirror) {
+        // Reflection erases river edges. Check the live banks in this path.
+        auto candidate = [&](int i) {
+            return !water(i) && !on_river(i) && !coastal(i) && feature[i]!=volcano &&
+                   !any(i,[&](int j){return on_river(j);});
+        };
         auto reflect = [&](int i) {
             for (int row : {i/W,H-1-i/W}) for (int col : {i%W,W-1-i%W}) {
                 int p=cell(col,row);
@@ -337,20 +334,41 @@ void World::add_lakes() {
         if (added) recalculate();
         return;
     }
-    for (int i = 0; i < N; ++i) {
-        // Lakes.lua replaces the generic AddLakes but keeps the generic AddMoreLake.
-        if (options_.script==Script::lakes ? (water(i) || banks[i] || coastal(i)) : !candidate(i)) continue;
-        if (rng.map.get(40,"MapGenerator AddLakes")) continue;
-        if (large < limit) {
-            Grid extra;
-            for (int j : neighbors(i))
-                if (j >= 0 && candidate(j) &&
-                    rng.map.get(4+static_cast<int>(extra.size()),"MapGenerator AddLakes") < 3)
-                    extra.push_back(j);
-            for (int j : extra) terrain[j] = coast;
-            if (extra.size() > 2) ++large;
+    // Existing banks remain valid because no river tile can flood. Distinguish
+    // the lake script's relaxed source test from the stricter expansion test.
+    auto banks=detail::banks(*this);
+    enum { near_water=1, near_bank=2, unavailable=16, peak=32 };
+    std::vector<unsigned char> flags(N);
+    int special=0;
+    for (int i=0;i<N;++i) {
+        int wet=water(i);
+        flags[i]=wet*(near_water|unavailable) | banks[i]*(near_bank|unavailable) |
+                 int(feature[i]==volcano)*peak;
+        special|=int(feature[i]!=-1) & int(feature[i]!=volcano);
+    }
+    if (special) for (int i=0;i<N;++i)
+        if (water(i) && impassable(i)) flags[i]&=~near_water;
+    detail::neighbor_flags(*this,flags);
+    const int reject=options_.script==Script::lakes ? unavailable|near_water : unavailable|near_water|peak|near_bank;
+    auto flood=[&](int i) {
+        terrain[i]=coast;
+        flags[i]|=unavailable;
+        if (feature[i]<0 || !impassable(i))
+            for (int j:neighbors(i)) if (j>=0) flags[j]|=near_water;
+    };
+    for (int i=0;i<N;++i) {
+        if ((flags[i]&reject) || rng.map.get(40,"MapGenerator AddLakes")) continue;
+        if (large<limit) {
+            // Decide on all children before any of them changes the coast.
+            std::array<int,6> extra;
+            int n=0;
+            for (int j:neighbors(i))
+                if (j>=0 && !flags[j] && rng.map.get(4+n,"MapGenerator AddLakes")<3)
+                    extra[n++]=j;
+            for (int k=0;k<n;++k) flood(extra[k]);
+            if (n>2) ++large;
         }
-        terrain[i] = coast;
+        flood(i);
         ++added;
     }
     if (added) recalculate();

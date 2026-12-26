@@ -225,6 +225,128 @@ void continent_equivalence() {
     }
 }
 
+void island_ties() {
+    // Two large landmasses, a seam island and a remote island equidistant
+    // from both coasts. The larger eastern landmass precedes the west even
+    // though its plot indices are greater. Each mainland encloses a lake.
+    for (auto script:{Script::lakes,Script::inlandsea}) {
+        MapOptions opts;
+        opts.size=MapSize::tiny;
+        opts.script=script;
+        auto w=World::generate(345002,1,PlayerSetup{},"plots",nullptr,ResourceSet::standard,opts);
+        int mid=w.H/2;
+        w.terrain=w.grid(World::deep);
+        w.continent=w.grid();
+        Grid west,east;
+        for (int y=mid-5;y<=mid+5;++y) for (int x=2;x<=10;++x) {
+            if (x==5 && y==mid) continue;
+            west.push_back(w.cell(x,y));
+            east.push_back(w.cell(w.W-x,y));
+        }
+        east.push_back(w.cell(w.W-5,mid-6));
+        std::sort(east.begin(),east.end());
+        for (int i:east) w.terrain[i]=World::grass;
+        for (int i:west) w.terrain[i]=World::grass;
+        Grid islands{w.cell(0,mid),w.cell(w.W/2,mid)};
+        for (int i:islands) w.terrain[i]=World::grass;
+        w.terrain[w.cell(w.W/2,3)]=World::grass+2;
+        w.recalculate();
+        w.stamp_continents();
+        int a=w.continent[east.front()], b=w.continent[west.front()];
+        check(a>=0 && b>=0 && a!=b,"distinct mainlands");
+        auto spread=[&](Grid labels,Grid queue) {
+            for (std::size_t k=0;k<queue.size();++k) for (int j:w.neighbors(queue[k]))
+                if (j>=0 && labels[j]<0) {
+                    labels[j]=labels[queue[k]];
+                    queue.push_back(j);
+                }
+            return labels;
+        };
+        Grid expected=w.grid(), queue=east;
+        for (int i:east) expected[i]=a;
+        for (int i:west) expected[i]=b;
+        queue.insert(queue.end(),west.begin(),west.end());
+        auto provisional=spread(expected,queue);
+        check(provisional[islands.back()]==a,"island priority");
+        for (int i:islands) expected[i]=provisional[i];
+        queue.clear();
+        for (int i=0;i<w.N;++i) if (expected[i]>=0) queue.push_back(i);
+        expected=spread(expected,queue);
+        for (int i=0;i<w.N;++i) if (w.water(i) && !w.lake(i)) expected[i]=-1;
+        check(expected==w.continent,"island and final flood order");
+    }
+}
+
+// Compare against direct queries of the changing terrain at each draw.
+void lake_reference(World& w) {
+    int limit=w.size_info().continents, large=0;
+    bool relaxed=w.options().script==Script::lakes;
+    if (relaxed) limit*=4;
+    if (w.options().script==Script::inlandsea) limit=(limit+1)/2;
+    auto allowed=[&](int i,bool child) {
+        if (w.water(i) || w.coastal(i) || w.on_river(i)) return false;
+        return (relaxed && !child) || (w.feature[i]!=World::volcano &&
+            !w.any(i,[&](int j){return w.on_river(j);}));
+    };
+    for (int i=0;i<w.N;++i) if (allowed(i,false) && !w.rng.map.get(40,"")) {
+        Grid pool;
+        if (large<limit) for (int j:w.neighbors(i))
+            if (j>=0 && allowed(j,true) && w.rng.map.get(4+pool.size(),"")<3) pool.push_back(j);
+        for (int j:pool) w.terrain[j]=World::coast;
+        w.terrain[i]=World::coast;
+        large+=pool.size()>2;
+    }
+}
+
+Grid lowland_reference(const World& w) {
+    bool primal=w.options().script==Script::primordial;
+    std::vector<Ranked> rows;
+    for (int i=0;i<w.N;++i) {
+        if (w.terrain[i]%3 || w.wonder(w.feature[i]) || w.floodplain(w.feature[i])) continue;
+        bool lake=w.any(i,[&](int j){return w.lake(j) || w.wonder_lake(w.feature[j]);});
+        if (primal && lake ? w.lake(i) : lake || !w.coastal(i)) continue;
+        if (w.any(i,[&](int j){return w.feature[j]==World::volcano;})) continue;
+        bool marsh=w.feature[i]==World::marsh;
+        int score=1000;
+        if (primal || !marsh) {
+            score=500+200*w.on_river(i)+250*(primal && lake && !marsh);
+            for (int j:w.neighbors(i)) if (j>=0) {
+                if ((primal || w.water(j)) && w.wonder(w.feature[j])) { score=0; break; }
+                if (w.feature[j]==World::marsh || w.floodplain(w.feature[j])) score+=50;
+                if (w.water(j)) score+=50;
+                if (w.is_hill(j)) score-=primal ? 25 : 50;
+                if (w.is_mountain(j)) score-=50;
+            }
+        }
+        if (score>0) rows.push_back({i,double(score)});
+    }
+    highest_first(rows);
+    Grid expected=w.grid();
+    int n=int(rows.size())*(primal ? 68 : 45)/100;
+    for (int k=0;k<n;++k) expected[rows[k].index]=(3*k+2)/n;
+    return expected;
+}
+
+void shore_equivalence() {
+    for (auto script:{Script::lakes,Script::continents,Script::primordial,Script::inlandsea}) {
+        MapOptions opts;
+        opts.script=script;
+        for (unsigned seed:{345002u,344960u,UINT32_MAX}) {
+            auto w=World::generate(seed,1,PlayerSetup{},"rivers",nullptr,ResourceSet::standard,opts);
+            auto reference=w;
+            lake_reference(reference);
+            w.advance();
+            check(w.terrain==reference.terrain && w.rng.map.state()==reference.rng.map.state() &&
+                  w.rng.map.calls()==reference.rng.map.calls(),"lake sources and expansion");
+            if (script==Script::inlandsea) continue;
+            w.run_until("fissures");
+            auto expected=lowland_reference(w);
+            w.advance();
+            check(w.lowland==expected,"lowland rules and tied scores");
+        }
+    }
+}
+
 void checkpoint() {
     LakesPrefix saved(2040225286, 777);
     for (int i = 0; i < 5; ++i) check(saved.advance(), "prefix");
@@ -397,6 +519,8 @@ int main() try {
     connectivity_equivalence();
     ridge_equivalence();
     continent_equivalence();
+    island_ties();
+    shore_equivalence();
     checkpoint();
     parallel_seeds();
     world_checkpoint();

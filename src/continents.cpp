@@ -7,9 +7,13 @@
 
 namespace civseed {
 
-void detail::Components::assign_areas(World& w) const {
+void detail::Components::assign_areas(World& w, bool update_water) const {
     w.areas.clear();
     const bool has_coast=std::any_of(w.water_size.begin(),w.water_size.end(),[](int n){return n>=10;});
+    // Coast checks refer to the previous water sizes until all runs have
+    // been classified, including cells visited after an adjacent water run.
+    Grid sizes;
+    if (update_water) sizes.resize(w.N);
     visit([&](int i,int end,int first,int size) {
         if (i==first) {
             int slot=int(w.areas.size());
@@ -18,45 +22,55 @@ void detail::Components::assign_areas(World& w) const {
         }
         int id=w.area[first];
         auto& group=w.areas[id&65535];
+        int water_size=group.water ? size : 0;
+        int rivers=0;
         for (;i<end;++i) {
             w.area[i]=id;
-            group.rivers+=(w.river[0][i] | w.river[1][i] | w.river[2][i])!=0;
-            // Coast classification sees the previous water-body sizes.
+            if (update_water) sizes[i]=water_size;
+            rivers+=(w.river[0][i] | w.river[1][i] | w.river[2][i])!=0;
             if (has_coast && !group.flat_coast && !group.water && w.terrain[i]%3==0 && w.coastal(i,10))
                 group.flat_coast=true;
         }
+        group.rivers+=rivers;
     });
+    if (update_water) w.water_size.swap(sizes);
 }
 
 void World::recalculate() {
     detail::Components groups;
     std::vector<unsigned char> kind(N);
-    bool split_water=false;
+    // Before ice and wonders, terrain alone determines the components.
+    // Reduce to an integer flag so the common pass can be vectorized.
+    int special=0;
     for (int i=0;i<N;++i) {
-        bool blocks=feature[i]==ice || wonder(feature[i]);
-        split_water|=blocks;
-        kind[i]=2*int(water(i))+int(blocks ? impassable(i) : is_mountain(i));
+        kind[i]=water(i) ? 2 : int(unsigned(terrain[i])%3==2 && terrain[i]>=0);
+        special|=int(feature[i]!=-1) & int(feature[i]!=volcano);
+    }
+    bool split_water=false;
+    if (special) for (int i=0;i<N;++i) if (feature[i]==ice || wonder(feature[i])) {
+        kind[i]=2*int(water(i))+int(impassable(i));
+        split_water=true;
     }
     groups.build(*this,kind);
-    groups.assign_areas(*this);
+    groups.assign_areas(*this,!split_water);
     // Ice and impassable wonders split areas but do not split bodies of water.
     if (split_water) {
         for (auto& k:kind) k>>=1;
         groups.build(*this,kind);
+        groups.water_sizes(*this);
     }
-    groups.water_sizes(*this);
 }
 
 namespace {
 constexpr int outside = -1, unclaimed = -2;
 // The engine's BFS tie order differs from the normal direction enum.
 constexpr int flood_order[]{0,4,2,3,1,5};
-void spread(const World& w, Grid& labels, Grid& queue, int target) {
+void spread(const World& w, Grid& labels, Grid& queue) {
     for (std::size_t k = 0; k < queue.size(); ++k) {
         int i = queue[k];
         for (int d : flood_order) {
             int j = w.adj(i,d);
-            if (j < 0 || labels[j] != target) continue;
+            if (j < 0 || labels[j] != unclaimed) continue;
             labels[j] = labels[i];
             queue.push_back(j);
         }
@@ -65,6 +79,35 @@ void spread(const World& w, Grid& labels, Grid& queue, int target) {
 
 bool edge(const World& w, const Grid& g, int i) {
     return w.any(i,[&](int j) { return g[j] == outside; });
+}
+
+// The last two floods cross any terrain. The nearest source on a hex ring
+// wins, with the initial queue order breaking ties. Query only the tiles
+// whose labels are read. A shortest path from a nearest source has no
+// intervening source, so this also matches seeding just the boundary.
+int nearest(const World& w,const detail::Rings& rings,int i,auto rank) {
+    int best=w.N;
+    int k=0;
+    for (int d=1;d<=4;++d) {
+        for (;k<detail::disk_end(d);++k) {
+            int j=rings[i][k];
+            if (j!=w.N) best=std::min(best,rank(j));
+        }
+        if (best<w.N) return best;
+    }
+    // Remote islands can be farther away than the cached four rings.
+    for (int d=5;d<=w.W+w.H;++d) {
+        for (int r=-d;r<=d;++r) {
+            int lo=std::max(-d,-d-r), hi=std::min(d,d-r);
+            int step=std::abs(r)==d ? 1 : hi-lo;
+            for (int q=lo;q<=hi;q+=step) {
+                int j=w.offset(i,q,r);
+                if (j>=0) best=std::min(best,rank(j));
+            }
+        }
+        if (best<w.N) break;
+    }
+    return best;
 }
 
 // Incremental farthest-point selection, adapted from legengen/Civ6SeedLab-CPP
@@ -179,7 +222,7 @@ void World::stamp_continents() {
         } else {
             for (int i : seeds) g[i] = types[regions++];
             seeds.reserve(N);
-            spread(*this,g,seeds,unclaimed);
+            spread(*this,g,seeds);
             for (int i = 0; i < N; ++i) if (g[i] >= 0) continent[i] = g[i];
         }
     }
@@ -192,36 +235,41 @@ void World::stamp_continents() {
         centers[ids[k]].small=true;
         has_islands=true;
     }
-    Grid labels=continent,queue;
-    queue.reserve(N);
+    if (!regions) return;
+    const auto& rings=detail::rings(*this);
     if (has_islands) {
-        // Accumulate every island at once. Truncate signed axial coordinates
-        // exactly as in the scalar per-area calculation.
+        // First pass orders sources by continent, ignoring impassable plots.
+        // Compute every centroid against the same set of mainland labels.
+        std::array<int,43> order;
+        order.fill(N);
+        for (int k=0;k<regions;++k) order[types[k]]=k;
+        auto rank=[&](int j) {
+            return continent[j]<0 || impassable(j) ? N : order[continent[j]];
+        };
         for (int i=0;i<N;++i) {
-            if (impassable(i)) labels[i]=outside;
             auto& c=centers[area[i]&65535];
             if (c.small) { c.q+=axial_x(i); c.r+=i/W; }
         }
-        for (int k=0;k<regions;++k)
-            for (int i=0;i<N;++i)
-                if (labels[i]==types[k] && edge(*this,labels,i)) queue.push_back(i);
-        spread(*this,labels,queue,outside);
         for (std::size_t k=cores;k<ids.size();++k) {
             auto& c=centers[ids[k]];
             if (!c.small) continue;
             int n=areas[ids[k]].size;
             int center=cell(c.q/n+(c.r/n)/2,c.r/n);
-            if (center>=0) c.label=labels[center];
+            if (center<0) continue;
+            int code=rank(center);
+            if (code==N) code=nearest(*this,rings,center,rank);
+            if (code<N) c.label=types[code];
         }
         for (int i=0;i<N;++i)
             if (continent[i]<0) continent[i]=centers[area[i]&65535].label;
-        labels=continent;
     }
-    queue.clear();
-    for (int i = 0; i < N; ++i)
-        if (labels[i] >= 0 && edge(*this,labels,i)) queue.push_back(i);
-    spread(*this,labels,queue,outside);
-    for (int i = 0; i < N; ++i) if (!water(i) || lake(i)) continent[i] = labels[i];
+    // Final pass uses plot index for ties. Newly assigned cells must not
+    // become additional sources while processing the remaining plots.
+    const Grid labels=continent;
+    for (int i=0;i<N;++i) if (labels[i]<0 && (!water(i) || lake(i))) {
+        int source=nearest(*this,rings,i,[&](int j){return labels[j]<0 ? N : j;});
+        if (source<N) continent[i]=labels[source];
+    }
 }
 
 int World::boundary_distance(int i) const {

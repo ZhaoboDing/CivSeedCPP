@@ -190,10 +190,13 @@ struct Wonders {
 };
 } // namespace
 
+static bool blocks_movement(int feature, bool mountain) {
+    if (World::wonder(feature)) return rules[feature<30 ? feature-6 : feature-12].blocks;
+    return mountain || feature==World::ice;
+}
+
 bool World::impassable(int i) const {
-    int f = feature[i];
-    if (wonder(f)) return rules[f < 30 ? f-6 : f-12].blocks;
-    return is_mountain(i) || f == ice;
+    return blocks_movement(feature[i],is_mountain(i));
 }
 
 // Export the same terrain masks and ordered rules used by CPU placement.
@@ -346,31 +349,68 @@ void World::add_fissures() {
 }
 
 void World::mark_lowlands() {
-    std::vector<Ranked> scores;
-    bool primal = options_.script==Script::primordial;
-    for (int i = 0; i < N; ++i) {
-        if (terrain[i]%3 || wonder(feature[i]) || (!primal && !coastal(i))) continue;
-        bool nearby_lake = any(i,[&](int j){return lake(j) || wonder_lake(feature[j]);});
-        if (primal && (nearby_lake ? lake(i) : !coastal(i))) continue;
-        if ((!primal && nearby_lake) || any(i,[&](int j){return feature[j]==volcano;})) continue;
-        if (floodplain(feature[i])) continue;
+    // The ordinary script excludes lakes. Primordial accepts lake neighbors
+    // and can even score a coastal water tile, so it needs a separate test.
+    const bool primal=options_.script==Script::primordial;
+    enum { open_water=1, local_lake=2, eruption=4, flat=16, sea=32, is_lake=64 };
+    // Build the terrain/feature rules once. A wonder lake may already
+    // count as a lake even when water sizes have not been refreshed.
+    struct Tile {
+        unsigned char flags;
+        bool water_wonder, any_wonder;
+        int ordinary, primordial;
+    };
+    static const auto tiles=[] {
+        std::array<std::array<Tile,paititi+2>,deep+1> table{};
+        for (int t=0;t<=deep;++t) for (int f=-1;f<=paititi;++f) {
+            bool wet=t>=coast;
+            bool blocked=blocks_movement(f,false);
+            auto& tile=table[t][f+1];
+            tile.flags=(wet && !blocked ? open_water : 0) | (wonder_lake(f) ? local_lake : 0) |
+                       (f==volcano ? eruption : 0) | (wet ? sea : 0) |
+                       (t%3==0 && !wonder(f) && !floodplain(f) ? flat : 0);
+            int base=50*(int(f==marsh || floodplain(f))+int(wet));
+            tile.any_wonder=wonder(f);
+            tile.water_wonder=wet && tile.any_wonder;
+            tile.ordinary=base-50*int(!wet && t%3!=0);
+            tile.primordial=base-(wet ? 0 : 25*(t%3));
+        }
+        return table;
+    }();
+    auto tile=[&](int i) -> const Tile& {
+        int f=feature[i]+1;
+        static constexpr Tile empty{};
+        if (unsigned(terrain[i])>deep) return empty;
+        return tiles[terrain[i]][unsigned(f)<tiles[0].size() ? f : 0];
+    };
+    std::vector<unsigned char> flags(N);
+    for (int i=0;i<N;++i) flags[i]=tile(i).flags | (lake(i) ? local_lake|is_lake : 0);
+    detail::neighbor_flags(*this,flags);
+    struct Rating { int index, score; };
+    std::vector<Rating> scores;
+    scores.reserve(N/16);
+    for (int i=0;i<N;++i) {
+        int mask=flags[i];
+        bool nearby_lake=mask&local_lake;
+        if (primal) {
+            if (!(mask&flat) || (mask&eruption)) continue;
+            if (nearby_lake ? (mask&is_lake) : (mask&(sea|open_water))!=open_water) continue;
+        } else if ((mask&(flat|sea|open_water|local_lake|eruption))!=(flat|open_water)) continue;
         int score = 1000;
         if (primal || feature[i] != marsh) {
             score = on_river(i) ? 700 : 500;
             if (primal && nearby_lake && feature[i]!=marsh) score+=250;
             for (int j : neighbors(i)) {
                 if (j < 0) continue;
-                if ((primal || water(j)) && wonder(feature[j])) { score = 0; break; }
-                if (feature[j] == marsh || floodplain(feature[j])) score += 50;
-                if (is_hill(j)) score -= primal ? 25 : 50;
-                if (is_mountain(j)) score -= 50;
-                if (water(j)) score += 50;
+                const auto& neighbor=tile(j);
+                if (primal ? neighbor.any_wonder : neighbor.water_wonder) { score=0; break; }
+                score+=primal ? neighbor.primordial : neighbor.ordinary;
             }
         }
-        if (score > 0) scores.push_back({i,double(score)});
+        if (score>0) scores.push_back({i,score});
     }
-    int n = static_cast<int>(scores.size())*(options_.script==Script::primordial ? 68 : 45)/100;
-    highest_first(scores,n);
+    int n=int(scores.size())*(primal ? 68 : 45)/100;
+    table_sort(scores,[](auto a,auto b){return a.score>b.score;},n);
     for (int i = 1; i <= n; ++i) lowland[scores[i-1].index] = (3*i-1)/n;
 }
 } // namespace civseed
