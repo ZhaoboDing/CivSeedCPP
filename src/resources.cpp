@@ -1,0 +1,178 @@
+#include "civseed/world.hpp"
+#include "civseed/order.hpp"
+
+namespace civseed {
+namespace {
+using Mask = std::uint64_t;
+constexpr Mask bits(auto... ids) { return ((Mask{1} << ids) | ...); }
+struct Resource { int land, sea; Mask terrain, feature; };
+constexpr Mask flat = bits(0,3), slope = bits(1,4,7,10), tropical = bits(2,3), wet = bits(31,32);
+constexpr Mask shore = bits(15);
+// XP2 resource index order. Entries without a placement frequency keep their index.
+constexpr Resource rules[] = {
+    {4,0,0,bits(2)}, {6,0,bits(0),0}, {4,0,slope|bits(13),0}, {0,17,shore,0},
+    {4,0,bits(9,10),bits(3)}, {0,23,shore,bits(30)}, {6,0,bits(0),bits(5,31)},
+    {4,0,slope,0}, {10,0,bits(0,1),0}, {10,0,bits(3),bits(0,32)},
+    {2,0,flat,0}, {2,0,0,bits(2)}, {2,0,bits(0),bits(2)}, {2,0,flat,wet|bits(0)},
+    {2,0,slope,bits(2)}, {2,0,0,tropical}, {2,0,bits(9),bits(3)}, {2,0,bits(3,4,7,10),0},
+    {2,0,bits(3,6),0}, {2,0,bits(3,4,6),tropical}, {2,0,bits(0,3,9),0}, {2,0,bits(0,1,4),0},
+    {2,0,bits(3),0}, {0,1,shore,0}, {2,0,bits(3,6,9),0}, {2,0,0,bits(3)},
+    {2,0,bits(6,7,9,10),0}, {2,0,0,tropical}, {2,0,0,wet|bits(0,5)}, {2,0,bits(0,1),0},
+    {2,0,flat,tropical}, {2,0,0,tropical|bits(5)}, {0,1,shore,0}, {2,0,flat,bits(3)},
+    {},{},{},{},{},{},
+    {7,0,bits(3,6,7),bits(2)}, {10,0,bits(1,4),bits(3)}, {11,0,flat,0}, {10,0,slope,0},
+    {10,0,flat|bits(6,9),wet}, {10,8,bits(6,9,12,15),bits(0,5)},
+    {5,0,flat|slope|bits(6,9,12,13),tropical}, {},{},
+    {2,1,shore,tropical}, {2,0,bits(0),0}, {0,5,0,bits(30)}, {6,0,flat,wet},
+    {2,0,flat,0}, {10,0,flat|slope|bits(6,9),0}
+};
+constexpr std::string_view label = "Resource Placement Score Adjust";
+enum Kind { lux, strat, other };
+// Standard XP2 ends at honey. Secret Societies appends one extra resource.
+static_assert(std::size(rules) == World::ley_line + 1);
+constexpr int rule_count(ResourceSet set) {
+    return World::ley_line + int(set == ResourceSet::secret_societies);
+}
+Grid types(Kind kind, bool sea, ResourceSet set) {
+    Grid result;
+    for (int r = 0; r < rule_count(set); ++r) {
+        Kind category = World::luxury(r) ? lux : World::strategic(r) ? strat : other;
+        if (category == kind && (sea ? rules[r].sea : rules[r].land)) result.push_back(r);
+    }
+    return result;
+}
+
+struct Generator {
+    World& w;
+    int target;
+    double density() const { return target/100.0; }
+    int adjacent(int i) const {
+        int n = 0;
+        for (int j : w.neighbors(i)) if (j >= 0) n += w.resource_count[j];
+        return n;
+    }
+    bool cold(int i) const { return w.any(i,[&](int j){return w.feature[j] == World::ice;}); }
+    void place(int r, int n, Kind kind, const Grid& plots) {
+        std::vector<Ranked> scores;
+        const double strategic_factor = target > 30 ? 20.0 : target < 30 ? 10.0 : 15.0;
+        double factor = kind == lux ? 3.75 : kind == strat ? strategic_factor : 1.1;
+        for (int i : plots) {
+            if (!w.can_resource(i,r) || (kind == lux && cold(i))) continue;
+            int near = adjacent(i);
+            double score = 500/((near+1)*factor) + w.rng.map.get(100,label);
+            if (kind == other || near <= 1) scores.push_back({i,score});
+        }
+        highest_first(scores);
+        for (int k = 0; k < n && k < static_cast<int>(scores.size()); ++k)
+            w.set_resource(scores[k].index,r);
+    }
+    void offshore(Kind kind) {
+        auto resources = types(kind,true,w.resource_set());
+        w.shuffle(resources);
+        int water = 0;
+        for (int i = 0; i < w.N; ++i) if (w.terrain[i] == World::coast && !cold(i)) ++water;
+        const double frequency = density() * water * (kind == lux ? 19.33 : 21.7) / 100 / (kind == lux ? 2 : 12);
+        const double factor = target > 30 ? 1.5 : target == 30 ? 3.0 : kind == lux ? 4.0 : 2.5;
+        for (bool high : {true,false}) {
+            const int r = resources.front();
+            const int multiplier = kind == lux ? rules[r].sea : 1;
+            int placed = 0;
+            w.columns([&](int i) {
+                int lat = std::abs(i/w.W-w.H/2);
+                if ((high ? lat < 7 || lat == 19 : lat == 0 || lat > 6) ||
+                    placed > frequency*multiplier || !w.water(i) || cold(i) || !w.can_resource(i,r)) return;
+                double score = w.rng.map.get(int(15*frequency+300),label) / ((1+adjacent(i))*factor);
+                if (score*multiplier >= 85+5*frequency) {
+                    w.set_resource(i,r);
+                    ++placed;
+                }
+            });
+            if (placed && kind == lux) resources.erase(resources.begin());
+        }
+    }
+    void bonuses(bool sea) {
+        auto resources = types(other,sea,w.resource_set());
+        w.shuffle(resources);
+        int available = 0, total = 0;
+        int entries[std::size(rules)]{};
+        Grid plots;
+        w.columns([&](int i) {
+            plots.push_back(i);
+            bool valid = false;
+            for (int r : resources) if (w.can_resource(i,r)) {
+                ++entries[r];
+                valid = true;
+            }
+            available += valid;
+        });
+        auto freq = [sea](int r){return sea ? rules[r].sea : rules[r].land;};
+        std::vector<Ranked> order;
+        for (int r : resources) {
+            total += freq(r);
+            // Table keys use the 1-based loop counter here, not the shuffled resource id.
+            order.push_back({r,double(entries[order.size()+1])});
+        }
+        table_sort(order,[](auto a, auto b){ return a.score < b.score; });
+        double factor = density() * available * (100-21.7-19.33) / 100 / total * (sea ? 1.25 : 1);
+        for (auto [r,score] : order) place(r,int(factor*freq(r)),other,plots);
+    }
+};
+} // namespace
+
+bool World::can_resource(int i, int r) const {
+    if (r < 0 || r >= rule_count(resource_set())) return false;
+    if (i < 0 || resource[i] != -1 || (r == 32 && lake(i))) return false;
+    int f = feature[i];
+    if (f < 0 ? !(rules[r].terrain & bits(terrain[i])) : !(rules[r].feature & bits(f))) return false;
+    if (r == 49 && !any(i,[&](int j){return !water(j);})) return false;
+    return !any(i,[&](int j){return feature[j] == 15;});
+}
+
+void World::add_resources() {
+    rng.map.set_stage("resources");
+    const int target = options_.resources == 4 ? 26+rng.map.get(9,"Random Resources - Lua")
+                                               : 30+3*(options_.resources-2);
+    Generator gen{*this,target};
+    std::array<Grid,43> regions;
+    for (int i = 0; i < N; ++i) if (continent[i] >= 0) regions[continent[i]].push_back(i);
+    rng.map.set_stage("luxuries");
+    Grid luxuries = types(lux,false,resource_set());
+    shuffle(luxuries);
+    for (const auto& plots : regions) if (!plots.empty()) {
+        int n = std::max(1,int(gen.density() * plots.size() * 19.33 / 100 / 4));
+        for (int k = 0; k < 4; ++k) {
+            int r = luxuries.at(k);
+            luxuries.erase(luxuries.begin()+k);
+            gen.place(r,n,lux,plots);
+        }
+    }
+    gen.offshore(lux);
+
+    rng.map.set_stage("strategics");
+    Grid strategic_types = types(strat,false,resource_set());
+    // Two-continent profile has seven average distribution entries.
+    Grid weights(options_.start == 1 ? 2 : 7,1);
+    shuffle(weights);
+    int total = 0;
+    for (int r : strategic_types) total += rules[r].land;
+    for (const auto& plots : regions) if (!plots.empty()) {
+        shuffle(strategic_types);
+        auto order = strategic_types;
+        // Slots 1..7 in the strategic candidate table are empty (IDs 40..46).
+        table_sort(order,[](int,int){return false;});
+        for (int r : order) {
+            int n = int(plots.size()*gen.density()*(21.7/100)*(double(rules[r].land)/total));
+            gen.place(r,std::max(1,n),strat,plots);
+        }
+    }
+    gen.offshore(strat);
+    rng.map.set_stage("bonuses");
+    gen.bonuses(false);
+    gen.bonuses(true);
+    columns([&](int i){
+        int r = resource[i];
+        if (r >= 0 && !strategic(r) && !luxury(r) &&
+            count(i,[&](int j){return resource[j] == r;}) >= 2) set_resource(i,-1);
+    });
+}
+} // namespace civseed

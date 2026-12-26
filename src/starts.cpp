@@ -1,0 +1,353 @@
+#include "regions.hpp"
+
+namespace civseed {
+namespace {
+// Map.GetPlotXY ignores the optional range argument. The loops are axial
+// rectangles, with the q offset as the outer index.
+Grid square(int i, int radius, int trim = 0) {
+    Grid out;
+    for (int x = -radius; x <= radius-trim; ++x)
+        for (int y = -radius; y <= radius-trim; ++y) {
+            int j = World::offset(i,x,y);
+            if (j >= 0) out.push_back(j);
+        }
+    return out;
+}
+
+struct Selection {
+    World& w;
+    Grid majors, minors;
+    bool adjacent(int i, bool major) const {
+        int y = i/w.W;
+        if (major ? (y <= 6 || y > w.H-6) : y == 0) return false;
+        int block = 0, wet = 0;
+        auto snowy = [&](int j){ return w.terrain[j] == 12 || w.terrain[j] == 13; };
+        auto dry = [&](int j){ return w.terrain[j] == 6 || w.terrain[j] == 7; };
+        int snow = snowy(i), sand = dry(i);
+        for (int j : w.neighbors(i)) if (j >= 0) {
+            block += w.impassable(j);
+            wet += w.water(j);
+            snow += snowy(j);
+            sand += dry(j);
+        }
+        int mod = major ? -(w.options().start == 1) : 2;
+        return block < 2+mod && wet+block < 4+mod && wet < 3+mod &&
+               (major ? snow <= 1+mod && sand <= 2+mod : snow <= 2);
+    }
+
+    void improve(int i) {
+        Yield total;
+        int best_food = 0, best_prod = 0;
+        for (int j : w.neighbors(i)) if (j >= 0) {
+            Yield y = yields(w,j);
+            total += y;
+            best_food = std::max(best_food,y.food);
+            best_prod = std::max(best_prod,y.production);
+        }
+        // AddFood compares an index against a hash, so the candidate list is empty.
+        if (total.food < 7 || best_food < 3) w.rng.map.get(6,"Random Direction");
+        if (total.production >= 5 && best_prod >= 2) return;
+        int dir = w.rng.map.get(6,"Random Direction");
+        for (int d = 0; d < 6; ++d) {
+            int j = w.adj(i,(dir+d)%6);
+            if (j < 0) continue;
+            Grid options{2,4,8};
+            w.shuffle(options);
+            for (int r : options) if (w.can_resource(j,r)) {
+                w.set_resource(j,r);
+                return;
+            }
+        }
+    }
+
+    int select(const std::vector<Ranked>& plots, bool major) {
+        if (plots.empty()) return -1;
+        int best = plots.front().index, level = -1;
+        for (const auto& p : plots) {
+            int i = p.index;
+            auto accept = [&](int score){ if (score > level) { best = i; level = score; } };
+            if (w.impassable(i)) continue;
+            accept(0);
+            if (w.water(i)) continue;
+            accept(1);
+            auto close = [&](const Grid& candidates,int radius){
+                return std::any_of(candidates.begin(),candidates.end(),[&](int j){
+                    return w.distance(i,j) <= radius;
+                });
+            };
+            if (close(majors,major ? 10 : 6)) continue;
+            accept(2);
+            if (major) {
+                auto nearby = square(i,2);
+                if (std::none_of(nearby.begin(),nearby.end(),[&](int j){return w.luxury(w.resource[j]);}))
+                    continue;
+                accept(3);
+                if (!w.fresh(i) && !w.coastal(i)) continue;
+                accept(4);
+            } else {
+                if (close(minors,5)) continue;
+                accept(3);
+            }
+            if (!adjacent(i,major)) continue;
+            accept(major ? 5 : 4);
+            if (w.options().start != 3) {
+                auto nearby = square(i,major ? 2 : 3);
+                if (std::any_of(nearby.begin(),nearby.end(),[&](int j){return w.wonder(w.feature[j]);}))
+                    continue;
+            }
+            accept(major ? 6 : 5);
+            if (w.resource[i] >= 0 && !w.bonus(w.resource[i])) continue;
+            accept(major ? 7 : 6);
+            if (w.feature[i] == w.oasis) continue;
+            if (w.bonus(w.resource[i])) w.set_resource(i,-1);
+            if (major) improve(i);
+            return i;
+        }
+        return best;
+    }
+};
+
+// Each tier shuffles one entry per matching rule, including duplicates.
+// Player indices here refer to the compact land-major or minor list.
+struct Biases {
+    World& w;
+    std::span<const Player> players;
+    bool minor;
+    std::vector<Grid> options;
+
+    Biases(World& world, std::span<const Player> roster, bool city_states)
+        : w(world), players(roster), minor(city_states), options(players.size()) {}
+
+    void claim(int player, int plot) {
+        for (int k = 0; k < int(players.size()); ++k) if (player != k) {
+            auto& list = options[k];
+            auto it = std::find(list.begin(),list.end(),plot);
+            if (it == list.end()) continue;
+            list.erase(it);
+            if (list.size() == 1) claim(k,list[0]);
+        }
+    }
+    void filter(int player, BiasKind kind, const Grid& targets) {
+        if (targets.empty()) return;
+        auto& list = options[player];
+        const bool resource = kind == BiasKind::resource;
+        const bool river = kind == BiasKind::river;
+        auto match = [&](int i) {
+            if (river) return w.on_river(i);
+            int id = resource ? w.resource[i] : kind == BiasKind::terrain ? w.terrain[i] : w.feature[i];
+            return std::find(targets.begin(),targets.end(),id) != targets.end();
+        };
+        std::vector<Ranked> accepted;
+        auto collect = [&](int radius) {
+            for (int p : list) {
+                int value = 0;
+                for (int i : square(p,radius,resource ? 0 : 1)) value += match(i);
+                // Terrain excludes the center only for eligibility. Feature
+                // includes it for eligibility but excludes it from the score.
+                if (value <= int(kind == BiasKind::terrain && match(p))) continue;
+                if (kind == BiasKind::feature && match(p)) --value;
+                accepted.push_back({p,double(value)});
+            }
+        };
+        if (river) {
+            collect(1);
+            if (!minor && accepted.empty()) collect(3);
+        } else collect((resource ? 2 : 3)-int(minor));
+        if (accepted.empty()) return;
+        if (!resource && !river)
+            std::stable_sort(accepted.begin(),accepted.end(),[](auto a,auto b){return a.score>b.score;});
+        list.clear();
+        for (auto v : accepted) list.push_back(v.index);
+        if (list.size() == 1) claim(player,list[0]);
+    }
+
+    Grid assign(const Grid& picks) {
+        const int n = static_cast<int>(players.size());
+        options.assign(n,picks);
+        for (int tier = 1; tier <= 5; ++tier) {
+            Grid order;
+            std::vector<std::array<Grid,4>> rules(n);
+            for (int p = 0; p < n; ++p)
+                for (const auto& rule : start_biases())
+                    if (rule.tier == tier && rule.civ == players[p].civ) {
+                        order.push_back(p);
+                        rules[p][int(rule.kind)].push_back(rule.index);
+                    }
+            w.shuffle(order);
+            for (int p : order)
+                for (int k = 0; k < 4; ++k) filter(p,BiasKind(k),rules[p][k]);
+            if (tier < 5) {
+                for (int p : order) if (options[p].size() > 1) claim(p,options[p][0]);
+            } else {
+                for (int p = 0; p < n; ++p) if (options[p].size() > 1) {
+                    Grid remaining = options[p];
+                    for (int i : remaining)
+                        if (std::find(options[p].begin(),options[p].end(),i) != options[p].end()) claim(p,i);
+                }
+            }
+        }
+        Grid rest = picks, result(n,-1);
+        for (int k = 0; k < n; ++k) if (!options[k].empty()) {
+            result[k] = options[k][0];
+            auto it = std::find(rest.begin(),rest.end(),result[k]);
+            if (it != rest.end()) rest.erase(it);
+        }
+        for (int& i : result) if (i < 0 && !rest.empty()) {
+            i = rest.front();
+            rest.erase(rest.begin());
+        }
+        return result;
+    }
+};
+
+bool place_near(World& w, int p, int r, int radius) {
+    for (int i : square(p,radius)) if (i != p && w.can_resource(i,r) &&
+        std::find(w.starts.begin(),w.starts.end(),i) == w.starts.end()) {
+        w.set_resource(i,r);
+        return true;
+    }
+    return false;
+}
+
+void legendary(World& w, const Grid& majors) {
+    int extras = 5, luxuries = 3;
+    // The Lua nested loop adds each bonus once per resource TypeTag row.
+    Grid bonus;
+    for (int r = 0; r <= 52; ++r) if (w.bonus(r)) bonus.insert(bonus.end(),93,r);
+    for (int p : majors) {
+        // Hash-vs-index comparisons in the script always miss both existing
+        // strategics and nearby luxuries. The latter produces an empty list.
+        for (int r : {42,43}) if (!place_near(w,p,r,2)) place_near(w,p,r,3);
+        auto around = square(p,4);
+        if (std::any_of(around.begin(),around.end(),[&](int j){return w.continent[j] != w.continent[p];}))
+            --luxuries;
+        extras += 2*luxuries;
+        while (extras > 0) {
+            Grid order = bonus;
+            w.shuffle(order);
+            if (std::none_of(order.begin(),order.end(),[&](int r){return place_near(w,p,r,2);})) break;
+            --extras;
+        }
+    }
+}
+// Lakes uses waterMap=false. Runs cross row boundaries in plot-index order.
+Grid ocean_candidates(const World& w) {
+    Grid candidates;
+    int run = 0;
+    for (int i = 0; i < w.N; ++i) {
+        if (w.terrain[i] == w.deep && w.feature[i] == -1) {
+            if (++run > 6) candidates.push_back(i-3);
+        } else run = 0;
+    }
+    return candidates;
+}
+
+int ocean_start(const World& w, const Grid& candidates, const Grid& land) {
+    for (int radius = 3; radius >= 0; --radius) {
+        int best = -1, farthest = -1;
+        for (int i : candidates) {
+            auto clear = [&] {
+                for (int x = -radius; x <= radius; ++x)
+                    for (int y = -radius; y <= radius; ++y) {
+                        if (w.norm(x,y) > radius) continue;
+                        int j = w.offset(i,x,y);
+                        if (j >= 0 && (w.terrain[j] != w.deep || w.feature[j] != -1)) return false;
+                    }
+                return true;
+            };
+            if (!clear()) continue;
+            int nearest = w.N;
+            for (int p : land) if (p >= 0) nearest = std::min(nearest,w.distance(i,p));
+            if (nearest > farthest) { farthest = nearest; best = i; }
+        }
+        if (best >= 0) return best;
+    }
+    return -1;
+}
+} // namespace
+
+void World::assign_starts() {
+    rng.map.set_stage("major-starts");
+    int kupe = -1;
+    for (int i = 0; i < 4; ++i)
+        if (players.majors[i].leader == "LEADER_KUPE") kupe = i;
+    Grid candidates = kupe < 0 ? Grid{} : ocean_candidates(*this);
+    Grid ids;
+    std::vector<Player> land_players;
+    for (int i = 0; i < 4; ++i) {
+        if (i == kupe && candidates.size() >= 8) continue;
+        ids.push_back(i);
+        land_players.push_back(players.majors[i]);
+    }
+    const int n = static_cast<int>(ids.size());
+    Regions regions(*this,n);
+    Selection selection{*this,{},{}};
+    for (int k = n-1; k >= 0; --k) {
+        int p = selection.select(regions.candidates(true,k),true);
+        if (p >= 0) selection.majors.push_back(p);
+    }
+    rng.map.set_stage("biases");
+    auto assignments = Biases(*this,land_players,false).assign(selection.majors);
+    if (options_.start == 3) {
+        rng.map.set_stage("legendary");
+        legendary(*this,selection.majors);
+    } else if (options_.start == 1) {
+        rng.map.set_stage("balanced");
+        for (int p : selection.majors) {
+            // Live XP2 includes resource 0 (bananas) in the removal pass.
+            // Keep the first plot in axial traversal order for ties.
+            int remove = -1;
+            for (int j : square(p,3))
+                if (resource[j] >= 0 && (remove < 0 || resource[j] < resource[remove])) remove = j;
+            if (remove >= 0) set_resource(remove,-1);
+            for (int r : {42,43}) if (!place_near(*this,p,r,2)) place_near(*this,p,r,3);
+        }
+        // XP2 Tiny single-plot fertility is below the first 75-point bonus.
+    }
+    for (int i = 0; i < n; ++i) if (assignments[i] >= 0) {
+        if (resource_set() == ResourceSet::secret_societies) {
+            Grid lines{ley_line};
+            shuffle(lines);
+            place_near(*this,assignments[i],lines.front(),2);
+        }
+        starts[ids[i]] = assignments[i];
+    }
+    rng.map.set_stage("minor-starts");
+    regions.plan_minors();
+    for (int k = 0; k < regions.minor_count() && selection.minors.size() < 6; ++k) {
+        int p = selection.select(regions.candidates(false,k),false);
+        if (p >= 0) selection.minors.push_back(p);
+    }
+    rng.map.set_stage("minor-biases");
+    auto minors = Biases(*this,players.minors,true).assign(selection.minors);
+    std::copy(minors.begin(),minors.end(),starts.begin()+4);
+    // The script still attempts water placement after its <8 candidate fallback.
+    if (kupe >= 0 && !candidates.empty()) {
+        int water_plot = ocean_start(*this,candidates,assignments);
+        if (water_plot >= 0) starts[kupe] = water_plot;
+    }
+}
+
+void World::add_goodies() {
+    rng.map.set_stage("goodies");
+    int tiles = 0, huts = 0;
+    columns([&](int i){
+        int visited = tiles++;
+        if (huts && visited <= 128*huts) return;
+        int f = feature[i];
+        if (water(i) || impassable(i) || resource[i] >= 0 ||
+            (f >= 0 && f != jungle && f != forest && f != marsh && !floodplain(f))) return;
+        for (int x = -3; x <= 3; ++x) for (int y = -3; y <= 3; ++y) {
+            int j = offset(i,x,y);
+            if (j < 0) continue;
+            int d = norm(x,y);
+            if (x < 3 && y < 3 && d <= 3 && improvement[j] == 9) return;
+            if (d <= 4 && std::find(starts.begin(),starts.end(),j) != starts.end()) return;
+        }
+        if (rng.map.get(2,"Goody Hut - LUA Goody Hut")) {
+            improvement[i] = 9;
+            ++huts;
+        }
+    });
+}
+} // namespace civseed

@@ -1,0 +1,41 @@
+add_executable(seed_probe probe.cpp)
+target_link_libraries(seed_probe PRIVATE civseed)
+
+add_executable(seed_tests unit.cpp)
+target_link_libraries(seed_tests PRIVATE civseed)
+add_test(NAME unit COMMAND seed_tests)
+add_test(NAME golden COMMAND ${CMAKE_COMMAND} -DPROBE=$<TARGET_FILE:seed_probe>
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/golden.cmake)
+add_test(NAME cli COMMAND civseed_cli lakes-prefix -1 --game-seed -2147483648)
+set_tests_properties(cli PROPERTIES PASS_REGULAR_EXPRESSION
+    "\"game_calls\":0,\"game_state\":2147483648,\"heights\":")
+add_test(NAME invalid_seed COMMAND civseed_cli lakes-prefix 4294967296)
+set_tests_properties(invalid_seed PROPERTIES WILL_FAIL TRUE)
+add_test(NAME map_golden COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:civseed_cli>
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/map_golden.cmake)
+add_test(NAME invalid_stage COMMAND civseed_cli lakes 1 --until unexpected)
+set_tests_properties(invalid_stage PROPERTIES WILL_FAIL TRUE)
+add_test(NAME scan COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:civseed_cli>
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/scan.cmake)
+add_test(NAME scan_overflow COMMAND civseed_cli scan 4294967295 --count 2)
+set_tests_properties(scan_overflow PROPERTIES WILL_FAIL TRUE)
+add_test(NAME random_golden COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:civseed_cli>
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/random_golden.cmake)
+add_test(NAME unknown_leader COMMAND civseed_cli players 0 --leader LEADER_MISSING)
+add_test(NAME game_overflow COMMAND civseed_cli scan-games 1 --game-seed 4294967295 --count 2)
+set_tests_properties(unknown_leader game_overflow PROPERTIES WILL_FAIL TRUE)
+add_test(NAME mapdump COMMAND ${CMAKE_COMMAND} -DCLI=$<TARGET_FILE:civseed_cli>
+         -P ${CMAKE_CURRENT_SOURCE_DIR}/mapdump.cmake)
+add_test(NAME invalid_resources COMMAND civseed_cli lakes 1 --resource-set invalid)
+add_test(NAME unfinished_mapdump COMMAND civseed_cli lakes 1 --until resources --detail mapdump)
+set_tests_properties(invalid_resources unfinished_mapdump PROPERTIES WILL_FAIL TRUE)
+add_test(NAME invalid_mode COMMAND civseed_cli lakes 1 --mode unknown)
+add_test(NAME conflicting_modes COMMAND civseed_cli scan 1 --count 1 --mode standard --resource-set ley-lines)
+set_tests_properties(invalid_mode conflicting_modes PROPERTIES WILL_FAIL TRUE)
+add_test(NAME invalid_start COMMAND civseed_cli lakes 1 --start 4)
+add_test(NAME invalid_rain COMMAND civseed_cli scan-games 1 --rainfall 0 --count 2)
+add_test(NAME invalid_age COMMAND civseed_cli scan 1 --world-age 5 --count 2)
+set_tests_properties(invalid_start invalid_rain invalid_age PROPERTIES WILL_FAIL TRUE)
+add_test(NAME repeated_mode COMMAND civseed_cli lakes 1 --mode heroes,heroes)
+add_test(NAME empty_mode COMMAND civseed_cli lakes 1 --mode apocalypse,)
+set_tests_properties(repeated_mode empty_mode PROPERTIES WILL_FAIL TRUE)

@@ -1,0 +1,208 @@
+#include "civseed/world.hpp"
+
+#include <future>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+using namespace civseed;
+
+void check(bool ok, const char* description) {
+    if (!ok) throw std::runtime_error(description);
+}
+
+template<class Error, class F>
+void rejects(F f) {
+    try { f(); } catch (const Error&) { return; }
+    throw std::runtime_error("expected exception");
+}
+
+struct Capture final : Trace {
+    std::vector<Draw> log;
+    void record(const Draw& d) override { log.push_back(d); }
+};
+
+void streams() {
+    Capture trace;
+    Streams rng(UINT32_MAX, 0, &trace);
+    rng.map.set_stage("bounds");
+    constexpr std::int64_t bounds[] = {0, 1, -1, 65535, 65536, 65537, INT32_MIN, INT32_MAX, UINT32_MAX};
+    constexpr int map_values[] = {0, 0, 9861, 59485, 0, 0, 0, 64830, 40799};
+    constexpr int game_values[] = {0, 0, 42755, 54884, 0, 0, 0, 52508, 44889};
+    for (std::size_t i = 0; i < std::size(bounds); ++i) {
+        check(rng.map.get(bounds[i], "draw") == map_values[i], "map draw");
+        check(rng.game.get(bounds[i], "draw") == game_values[i], "game draw");
+        const auto& d = trace.log.at(2*i);
+        check(d.stream == Stream::map && d.stage == "bounds" && d.label == "draw"
+              && d.call == i+1 && d.bound == bounds[i] && d.effective == (bounds[i] & 65535)
+              && d.result == map_values[i] && d.state == rng.map.state(), "map trace");
+        check(trace.log.at(2*i+1).stream == Stream::game, "game trace");
+    }
+    check(trace.log.at(0).state == 3191464396u && trace.log.at(1).state == 12345, "zero draw");
+    check(rng.map.state() == 2673909348u && rng.game.state() == 2941955441u, "final state");
+}
+
+void validation() {
+    Random rng(1);
+    rejects<std::invalid_argument>([&] { Fractal f(rng, {0,38,1}); });
+    rejects<std::invalid_argument>([&] { Fractal f(rng, {60,38,1,0,8,6}); });
+    Fractal f(rng, {60,38,1,0,4,6});
+    rejects<std::invalid_argument>([&] { Fractal g(rng, {60,38,1,0,4,6}, &f); });
+    rejects<std::invalid_argument>([&] { Fractal g(rng, {60,38,1}, &f); });
+    rejects<std::invalid_argument>([&] { f.build_ridges(rng, {4,1,0,0}); });
+    rejects<std::invalid_argument>([&] { f.build_ridges(rng, {4,1,-1,2}); });
+    rejects<std::out_of_range>([&] { f.get_height(60,0); });
+    rejects<std::out_of_range>([&] { f.get_height(1,-1); });
+    check(f.height_from_percent(-1)==0 && f.height_from_percent(101)==255, "percent clamp");
+    Fractal tiny(rng, {1,1,1,wrap_x|wrap_y,0,0});
+    rejects<std::runtime_error>([&] { tiny.build_ridges(rng, {3,1,10,5}); });
+}
+
+void checkpoint() {
+    LakesPrefix saved(2040225286, 777);
+    for (int i = 0; i < 5; ++i) check(saved.advance(), "prefix");
+    const auto raw = saved.fields()[3].height_map();
+    auto branch = saved;
+    branch.finish();
+    check(raw == saved.fields()[3].height_map() && raw != branch.fields()[3].height_map(), "isolation");
+    saved.finish();
+    check(!saved.advance() && saved.completed() == 7, "stop at fifth layer");
+    check(saved.rng().game.calls() == 0 && saved.rng().game.state() == 777, "game stream untouched");
+    check(saved.rng().map.calls() == 248544 && saved.rng().map.state() == 987811238, "prefix RNG");
+    for (std::size_t i = 0; i < 5; ++i)
+        check(saved.fields()[i].height_map() == branch.fields()[i].height_map(), "resume");
+}
+
+void world_checkpoint() {
+    auto saved = World::generate(4,3,Leader::lincoln,"resources");
+    const auto calls = saved.rng.map.calls();
+    auto branch = saved;
+    branch.reroll(3,PlayerSetup::legacy(Leader::victoria));
+    branch.run_until();
+    check(branch.stage() == "goodies" && !branch.advance(), "last stage");
+    check(saved.stage() == "resources" && saved.starts[0] == -1 &&
+          saved.rng.map.calls() == calls, "independent resource checkpoint");
+    rejects<std::invalid_argument>([&]{ saved.run_until("rivers"); });
+    saved.run_until();
+    check(saved.starts[0] == 1286 && branch.starts[0] == 698, "leader bias");
+    auto serial = World::generate(4,3,Leader::victoria);
+    check(serial.starts == branch.starts && serial.resource == branch.resource &&
+          serial.improvement == branch.improvement && serial.rng.map.state() == branch.rng.map.state(),
+          "resume through starts and goodies");
+    check(World::distance(59,0) == 1 && World::distance(60,119) == 1 &&
+          World::distance(0,World::N-60) == 37, "wrap X only");
+}
+
+void random_players() {
+    const PlayerSetup victoria{"victoria"};
+    auto saved = World::generate(1223,1222,victoria,"resources");
+    auto base = saved;
+    base.run_until();
+    check(base.starts[0] == 1555 && base.rng.game.calls() == 102, "random opponents");
+    rejects<std::logic_error>([&]{base.reroll(0,victoria);});
+    for (int seed : {0,1,2,3,5,9,12}) {
+        auto branch = saved;
+        branch.reroll(seed,victoria);
+        check(branch.rng.map.state() == saved.rng.map.state() && branch.resource == saved.resource,
+              "player selection must not perturb the map checkpoint");
+        branch.run_until();
+        auto direct = World::generate(1223,seed,victoria);
+        check(branch.players == direct.players && branch.starts == direct.starts &&
+              branch.resource == direct.resource && branch.resource_count == direct.resource_count &&
+              branch.improvement == direct.improvement && branch.rng.map.state() == direct.rng.map.state() &&
+              branch.rng.game.state() == direct.rng.game.state(), "reroll vs fresh generation");
+        if (seed == 5) check(branch.starts[0] == 1907 && branch.resource != base.resource, "reroll final resources");
+    }
+    auto all = World::generate(2040225286,2040225285);
+    check(all.rng.game.calls() == 104 && all.rng.game.state() == 643300189 &&
+          all.players.majors[0].leader == "LEADER_PEDRO", "all random");
+    for (auto& p : all.players.majors)
+        for (auto& q : all.players.majors)
+            if (&p != &q) check(p.civ != q.civ, "duplicate civilization");
+    auto alias = World::generate(22,22,PlayerSetup{"LEADER_KUBLAI_KHAN_CHINA"});
+    check(alias.players.majors[1].leader == "LEADER_GENGHIS_KHAN", "cross-civilization leader alias");
+}
+
+void resource_sets() {
+    auto standard = World::generate(1841189609,1841189608,PlayerSetup{},"resources");
+    auto lines = World::generate(1841189609,1841189608,PlayerSetup{},"resources",nullptr,ResourceSet::secret_societies);
+    check(standard.resource_set() == ResourceSet::standard && standard.players == lines.players &&
+          standard.terrain == lines.terrain && standard.feature == lines.feature && standard.lowland == lines.lowland,
+          "resource table must not alter players or terrain");
+    for (int i = 0; i < World::N; ++i) {
+        check(!standard.can_resource(i,World::ley_line) && standard.resource[i] != World::ley_line,
+              "absent resource definition");
+    }
+    auto branch = lines;
+    branch.reroll(1841189608);
+    branch.run_until();
+    standard.run_until();
+    check(branch.resource_set() == ResourceSet::ley_lines &&
+          std::count(branch.resource.begin(),branch.resource.end(),World::ley_line) == 34 &&
+          branch.starts[4] == 1000 && standard.starts[4] == 1504,
+          "resource table must survive a checkpoint and affect minor starts");
+    check(standard.rng.map.calls() == 308594 && branch.rng.map.calls() == 309171,
+          "resource-specific RNG consumption");
+}
+
+void random_map_options() {
+    const PlayerSetup human{"LEADER_ALEXANDER"};
+    const MapOptions options{4,4,4,4,4,3,false};
+    const auto mode = ResourceSet::secret_societies;
+    // Snapshot from the independent XP2 reference with five random options.
+    auto saved = World::generate(107,106,human,"resources",nullptr,mode,options);
+    check(saved.rng.map.calls() == 289944 && saved.rng.map.state() == 1712553299,
+          "random options before starts");
+    auto branch = saved;
+    saved.run_until();
+    check(saved.rng.map.calls() == 303327 && saved.rng.map.state() == 4099871066u &&
+          saved.starts == Grid{1954,1222,901,555,422,1358,1939,1186,1322,1616},
+          "random options, secret societies and legendary starts");
+    branch.reroll(105,human);
+    branch.run_until();
+    auto direct = World::generate(107,105,human,"goodies",nullptr,mode,options);
+    check(branch.starts == direct.starts && branch.resource == direct.resource &&
+          branch.improvement == direct.improvement && branch.rng.map.state() == direct.rng.map.state(),
+          "random options must not be rerolled with opponents");
+}
+
+void parallel_seeds() {
+    struct Case { std::uint32_t seed, calls, state; };
+    // Independent snapshots from the three XP2 session traces.
+    constexpr Case cases[] = {{2040225286, 248544, 987811238},
+                              {12345, 248544, 3274223193u},
+                              {UINT32_MAX, 248553, 3647237892u}};
+    std::vector<std::future<LakesPrefix>> jobs;
+    for (auto item : cases) {
+        jobs.push_back(std::async(std::launch::async, [item] {
+            LakesPrefix state(item.seed);
+            state.finish();
+            return state;
+        }));
+    }
+    for (std::size_t i = 0; i < jobs.size(); ++i) {
+        const auto result = jobs[i].get();
+        check(result.rng().map.calls() == cases[i].calls &&
+              result.rng().map.state() == cases[i].state, "parallel RNG isolation");
+        LakesPrefix serial(cases[i].seed);
+        serial.finish();
+        for (std::size_t j = 0; j < 5; ++j)
+            check(serial.fields()[j].height_map() == result.fields()[j].height_map(), "parallel map");
+    }
+}
+} // namespace
+
+int main() try {
+    streams();
+    validation();
+    checkpoint();
+    parallel_seeds();
+    world_checkpoint();
+    random_players();
+    resource_sets();
+    random_map_options();
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr << e.what() << '\n';
+    return 1;
+}

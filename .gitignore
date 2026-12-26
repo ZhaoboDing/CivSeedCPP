@@ -1,0 +1,6 @@
+/.tools/
+/build*/
+/out/
+__pycache__/
+*.pyc
+/failure*.json
