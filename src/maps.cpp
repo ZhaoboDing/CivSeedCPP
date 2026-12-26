@@ -1,6 +1,7 @@
 #include "civseed/world.hpp"
 #include "ridge_work.hpp"
 #include "land_options.hpp"
+#include "components.hpp"
 #include <cmath>
 #include <optional>
 
@@ -8,13 +9,14 @@ namespace civseed {
 namespace {
 int shift(const Grid& totals, int radius) {
     const int n = static_cast<int>(totals.size());
-    int best = 1<<30, index = 0;
-    for (int i = 0; i < n; ++i) {
-        int sum = 0;
-        for (int j = -radius; j <= radius; ++j) sum += totals[(n+i+j)%n];
-        if (sum < best) {
-            best = sum;
-            index = i;
+    int sum=0, index=0;
+    for (int j=-radius;j<=radius;++j) sum+=totals[(n+j)%n];
+    int best=sum;
+    for (int i=1;i<n;++i) {
+        sum+=totals[(i+radius)%n]-totals[(n+i-radius-1)%n];
+        if (sum<best) {
+            best=sum;
+            index=i;
         }
     }
     return index;
@@ -24,14 +26,21 @@ int shift(const Grid& totals, int radius) {
 
 void World::shift_plots() {
     Grid cols(W), rows(H);
-    for (int i=0; i<N; ++i) {
-        if (plots[i+1] != ocean) { ++cols[i%W]; ++rows[i/W]; }
+    for (int y=0;y<H;++y) for (int x=0;x<W;++x) {
+        int dry=plots[y*W+x+1]!=ocean;
+        cols[x]+=dry;
+        rows[y]+=dry;
     }
     int dx = shift(cols,W/10), dy = shift(rows,H/15);
     if (!dx && !dy) return;
     Grid old = plots;
-    for (int i=0; i<=N; ++i)
-        plots[i] = old[((i/W+dy)%H)*W + (i%W+dx)%W];
+    for (int y=0;y<H;++y) {
+        auto row=old.data()+((y+dy)%H)*W;
+        auto out=plots.data()+y*W;
+        std::copy_n(row+dx,W-dx,out);
+        std::copy_n(row,dx,out+W-dx);
+    }
+    plots[N]=plots[0];
 }
 
 // The layer is sampled before translating the previous layers. Its tests for
@@ -47,9 +56,11 @@ void World::overlay(const Fractal& f, int pct, int west, int width, bool carve, 
     auto dry = [&](int j) { return plots[j] == land; };
     for (int y=0; y<H; ++y) for (int x=0; x<width; ++x) {
         const int i = y*width+x;
-        int value = f.get_height(x,y);
-        if (lakes ? value >= threshold : value <= threshold) continue;
-        if (!plates && (dry(i) || any(i,dry))) continue;
+        if (lakes) {
+            if (dry(i) || any(i,dry) || f.sample(x,y)>=threshold) continue;
+        } else {
+            if (f.sample(x,y)<=threshold || (!plates && (dry(i) || any(i,dry)))) continue;
+        }
         if (tilted && distance(i,cell(W/2,H/2))<=exclusion) continue;
         if (id==Script::terra && distance(cell(x,y),0)<=H/10) continue;
         add.push_back(y*W+x+1+west);
@@ -66,8 +77,9 @@ void World::relief(const Fractal& h, const Fractal& m, double age, int extra, bo
     const int peak = m.height_from_percent(int(97-age-extra));
     const int top = m.height_from_percent(100), high = m.height_from_percent(99);
     const int mid = m.height_from_percent(97), low = m.height_from_percent(95);
-    for (int i = 0; i < N; ++i) {
-        int a = h.get_height(i%W,i/W), b = m.get_height(i%W,i/W);
+    for (int y=0;y<H;++y) for (int x=0;x<W;++x) {
+        int i=y*W+x;
+        int a=h.sample(x,y), b=m.sample(x,y);
         if (plots[i+1] == ocean) {
             if (islands) {
                 if (b==top) plots[i+1] = mountain;
@@ -89,6 +101,7 @@ void World::relief(const Fractal& h, const Fractal& m, double age, int extra, bo
     });
     if (!ratio) return;
     Grid choices;
+    choices.reserve(N);
     int peaks = 0;
     columns([&](int i) {
         if (plots[i] == mountain) ++peaks;
@@ -146,8 +159,14 @@ void World::center_rift() {
         for (int row=step>0 ? 2 : H-3; row>=0 && row<H; row+=step) {
             int first = side<0 ? 3 : right[row];
             int last = side<0 ? left[row] : W-4;
-            for (int col=first;col<=last;++col)
-                plots[cell(col+3*side,row-dy*side)+1] = plots[cell(col,row)+1];
+            if (first<0 || last>=W) {
+                for (int col=first;col<=last;++col)
+                    plots[cell(col+3*side,row-dy*side)+1]=plots[cell(col,row)+1];
+            } else if (first<=last) {
+                // The two rows differ by two and the source leaves a three-cell margin.
+                std::copy_n(plots.data()+row*W+first+1,last-first+1,
+                            plots.data()+(row-dy*side)*W+first+3*side+1);
+            }
         }
     }
     for (int row=0; row<H; ++row) {
@@ -191,9 +210,9 @@ void World::finish_plots(const detail::RidgeWork& work) {
         int wet = lakes_field.height_from_percent(85);
         int high = relief.height_from_percent(75), mid = relief.height_from_percent(43);
         for (int i=0;i<N;++i) {
-            int x=i%W,y=i/W,h=relief.get_height(x,y);
-            plots[i+1] = lakes_field.get_height(x,y)>=wet ? ocean :
-                         h>=high && passes.get_height(x,y)<threshold ? mountain : h>=mid ? hills : land;
+            int x=i%W,y=i/W,h=relief.sample(x,y);
+            plots[i+1] = lakes_field.sample(x,y)>=wet ? ocean :
+                         h>=high && passes.sample(x,y)<threshold ? mountain : h>=mid ? hills : land;
         }
     } else {
         relief(*work.h,*work.m,work.age,work.extra,work.islands,work.ratio);
@@ -279,7 +298,7 @@ void World::generate_plots(detail::RidgeWork& work) {
             int x=i%W-west, y=i/W-south;
             double dx=i%W-cx, dy=i/W-cy;
             bool sea_plot = dx*dx/(a*a)+dy*dy/(b*b)<=1 ||
-                (x>=0 && y>=0 && x<width && y<height && f.get_height(x,y)>=cut);
+                (x>=0 && y>=0 && x<width && y<height && f.sample(x,y)>=cut);
             plots[i+1] = sea_plot ? ocean : land;
         }
         tectonics(age,7-age,13+age,10,1);
@@ -307,7 +326,7 @@ void World::generate_plots(detail::RidgeWork& work) {
         Fractal f = field(3,-1);
         int cut = f.height_from_percent(water);
         for (int i=0;i<N;++i)
-            plots[i+(id!=fractal)] = f.get_height(i%W,i/W)<=cut ? ocean : land;
+            plots[i+(id!=fractal)] = f.sample(i%W,i/W)<=cut ? ocean : land;
         if (id==fractal) {
             for (int i=0;i<N;++i) terrain[i] = plots[i]==ocean ? deep : desert;
             recalculate();
@@ -338,6 +357,7 @@ void World::generate_plots(detail::RidgeWork& work) {
     int water = id==seven_seas ? 56 : small ? sea(64,69,74) : detail::land_water(random,level,single);
     int mod = level==4 ? (small ? sea(-5,0,4) : 0) : 4*(level-2);
     if (id==wetlands) age = age_choice();
+    detail::Components landmasses;
     for (int attempt=0;;++attempt) {
         if (attempt>=1024) throw std::runtime_error("landmass rejection limit exceeded");
         random.set_stage("landmass");
@@ -346,8 +366,8 @@ void World::generate_plots(detail::RidgeWork& work) {
         int rift = fixed ? 0 : random.get(3,"Continental rift");
         Fractal f = field(grain,rift);
         int cut = f.height_from_percent(water), total=0;
-        columns([&](int i) {
-            int x=i%W,y=i/W, value=f.get_height(x,y);
+        for (int x=0;x<W;++x) for (int y=0;y<H;++y) {
+            int i=y*W+x, value=f.sample(x,y);
             bool dry = value>=cut;
             if (id==seven_seas) dry = value<=cut;
             else if (single) dry = value>cut;
@@ -361,19 +381,20 @@ void World::generate_plots(detail::RidgeWork& work) {
             plots[i] = dry ? land : ocean;
             terrain[i] = dry ? desert : deep;
             total += dry;
-        });
+        }
         if (!single && !tilted) shift_plots();
         if (id==seven_seas) break;
         if (!single && !small && !tilted) center_rift();
-        // The rejection test uses temporary terrain from before the shift.
-        recalculate();
-        int largest=0;
-        for (int i=0;i<N;++i) if (!this->water(i) && region(i).size>largest) {
-            largest = region(i).size;
-        }
-        if (single ? largest>=total*.84 :
+        // Only pre-shift connectivity matters for rejection. Retain the prior
+        // water sizes because the next accepted map reads them for flat coasts.
+        landmasses.build(*this,terrain);
+        int largest=landmasses.largest_land(*this);
+        bool accepted=single ? largest>=total*.84 :
             id==terra ? largest>=total*.55 && largest<=total*.648 :
-            largest<=total*(small ? .34 : tilted ? .50 : .64)) break;
+            largest<=total*(small ? .34 : tilted ? .50 : .64);
+        if (accepted) landmasses.assign_areas(*this);
+        landmasses.water_sizes(*this);
+        if (accepted) break;
     }
     if (single) {
         tectonics(age,4,0,10,1);

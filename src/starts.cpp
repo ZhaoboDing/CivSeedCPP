@@ -6,6 +6,8 @@ namespace {
 // rectangles, with the q offset as the outer index.
 Grid square(const World& w,int i, int radius, int trim = 0) {
     Grid out;
+    int side=2*radius+1-trim;
+    out.reserve(side*side);
     for (int x = -radius; x <= radius-trim; ++x)
         for (int y = -radius; y <= radius-trim; ++y) {
             int j = w.offset(i,x,y);
@@ -217,9 +219,23 @@ bool place_near(World& w, int p, int r, int radius) {
 
 void legendary(World& w, const Grid& majors) {
     int extras = 5, luxuries = 3;
-    // The Lua nested loop adds each bonus once per resource TypeTag row.
+    // Each bonus appears in a contiguous run of 93 TypeTag entries. A failed
+    // placement cannot succeed on a repeat until the map changes. Keep just
+    // the first occurrence of each type, consuming every original shuffle draw.
     Grid bonus;
-    for (int r = 0; r <= 52; ++r) if (w.bonus(r)) bonus.insert(bonus.end(),93,r);
+    for (int r=0;r<=52;++r) if (w.bonus(r)) bonus.push_back(r);
+    Grid remaining(bonus.size()), order;
+    auto shuffle_bonus=[&] {
+        std::fill(remaining.begin(),remaining.end(),93);
+        order.clear();
+        for (int n=93*int(bonus.size());n>0;--n) {
+            int pos=w.rng.map.get(n,"Shuffling table entry - Lua");
+            if (order.size()==bonus.size()) continue;
+            int k=0;
+            while (pos>=remaining[k]) pos-=remaining[k++];
+            if (remaining[k]--==93) order.push_back(bonus[k]);
+        }
+    };
     for (int p : majors) {
         // Hash-vs-index comparisons in the script always miss both existing
         // strategics and nearby luxuries. The latter produces an empty list.
@@ -229,8 +245,7 @@ void legendary(World& w, const Grid& majors) {
             --luxuries;
         extras += 2*luxuries;
         while (extras > 0) {
-            Grid order = bonus;
-            w.shuffle(order);
+            shuffle_bonus();
             if (std::none_of(order.begin(),order.end(),[&](int r){return place_near(w,p,r,2);})) break;
             --extras;
         }

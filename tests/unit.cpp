@@ -1,4 +1,6 @@
 #include "civseed/world.hpp"
+#include "civseed/order.hpp"
+#include "../src/rings.hpp"
 
 #include <future>
 #include <iostream>
@@ -57,6 +59,96 @@ void validation() {
     check(f.height_from_percent(-1)==0 && f.height_from_percent(101)==255, "percent clamp");
     Fractal tiny(rng, {1,1,1,wrap_x|wrap_y,0,0});
     rejects<std::runtime_error>([&] { tiny.build_ridges(rng, {3,1,10,5}); });
+}
+
+void refinement_equivalence() {
+    for (int ny:{5,6}) for (int flags:{0,1,2,3,8,17,33}) for (int grain:{0,3,4,5}) {
+        Capture trace;
+        Random a(0xfeed1234u,Stream::map,&trace), b(a.state());
+        FieldSpec spec{84,54,grain,flags,7,ny};
+        Fractal scalar(a,spec), fast(b,spec);
+        check(std::ranges::equal(scalar.grid(),fast.grid()),"fractal interpolation and borders");
+        check(trace.log.size()==b.calls() && a.state()==b.state(),"fractal RNG");
+    }
+}
+
+void ordering_equivalence() {
+    auto w=World::generate(100,1,PlayerSetup{},"plots");
+    for (int n:{0,1,31,511,512,513,1023,3811,4095,4096,4097,6996,8192,8193}) {
+        Grid pool(n);
+        for (int i=0;i<n;++i) pool[i]=i%71;
+        Grid shuffled=pool;
+        auto expected=w.rng.map;
+        w.shuffle(shuffled);
+        for (int item:shuffled) {
+            int k=expected.get(pool.size(),"");
+            check(item==pool[k],"stable shuffle draw");
+            pool.erase(pool.begin()+k);
+        }
+        check(w.rng.map.calls()==expected.calls() && w.rng.map.state()==expected.state(),"shuffle RNG");
+    }
+    for (int n:{1,2,3,4,11,62,127,400}) {
+        std::vector<Ranked> rows;
+        for (int i=0;i<n;++i) rows.push_back({i,double((i*i)%7)});
+        auto full=rows;
+        highest_first(full);
+        for (int k=0;k<=n;++k) {
+            auto prefix=rows;
+            highest_first(prefix,k);
+            for (int i=0;i<k;++i) check(prefix[i].index==full[i].index,"prefix tie order");
+        }
+    }
+}
+
+void connectivity_equivalence() {
+    for (auto script:{Script::lakes,Script::inlandsea}) {
+        MapOptions options;
+        options.script=script;
+        auto w=World::generate(345002,1,PlayerSetup{},"wonders",nullptr,ResourceSet::standard,options);
+        // Include clipped edges, impassable water, islands and disconnected mountains.
+        Random draws(5);
+        for (int i=0;i<w.N;++i) {
+            if (draws.get(4,"")==0) w.terrain[i]=World::coast;
+            if (draws.get(5,"")==0) w.feature[i]=World::ice;
+            if (draws.get(9,"")==0) w.river[draws.get(3,"")][i]=1;
+        }
+        auto banks=detail::banks(w), borders=detail::borders(w);
+        Grid expected=w.grid(), sizes(w.N);
+        std::vector<Area> groups;
+        for (int i=0;i<w.N;++i) {
+            check(banks[i]==(w.river_crossings(i)>0) && w.on_river(i)==bool(banks[i]),"river banks");
+            check(borders[i]==w.boundary_distance(i),"continent border");
+            for (bool bodies:{false,true}) {
+                if (bodies ? (!w.water(i) || sizes[i]) : expected[i]>=0) continue;
+                Grid queue{i};
+                int slot=int(groups.size()), id=((slot+1)<<16)|slot;
+                auto& labels=bodies ? sizes : expected;
+                labels[i]=id;
+                Area area{w.water(i),w.is_mountain(i)};
+                for (std::size_t k=0;k<queue.size();++k) {
+                    int p=queue[k];
+                    if (w.river[0][p] || w.river[1][p] || w.river[2][p]) ++area.rivers;
+                    if (w.terrain[p]%3==0 && w.coastal(p,10)) area.flat_coast=true;
+                    for (int j:w.neighbors(p)) {
+                        if (j<0 || labels[j]!=(bodies ? 0 : -1) || w.water(i)!=w.water(j)) continue;
+                        if (!bodies && w.impassable(i)!=w.impassable(j)) continue;
+                        labels[j]=id;
+                        queue.push_back(j);
+                    }
+                }
+                area.size=int(queue.size());
+                if (bodies) for (int j:queue) sizes[j]=area.size;
+                else groups.push_back(area);
+            }
+        }
+        w.recalculate();
+        check(w.area==expected && w.water_size==sizes && w.areas.size()==groups.size(),"area components");
+        for (std::size_t k=0;k<groups.size();++k) {
+            auto a=w.areas[k], b=groups[k];
+            check(a.size==b.size && a.rivers==b.rivers && a.flat_coast==b.flat_coast &&
+                  a.water==b.water && a.mountains==b.mountains,"area properties");
+        }
+    }
 }
 
 void ridge_equivalence() {
@@ -300,6 +392,9 @@ void parallel_seeds() {
 int main() try {
     streams();
     validation();
+    refinement_equivalence();
+    ordering_equivalence();
+    connectivity_equivalence();
     ridge_equivalence();
     continent_equivalence();
     checkpoint();

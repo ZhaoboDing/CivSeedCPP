@@ -31,7 +31,10 @@ public:
     Grid grid(int fill = -1) const { return Grid(N, fill); }
     int cell(int x, int y) const {
         if (y<0 || y>=H || (!wraps && (x<0 || x>=W))) return -1;
-        return W*y+(x%W+W)%W;
+        if (x<0) x+=W;
+        if (x>=W) x-=W;
+        if (x<0 || x>=W) x=(x%W+W)%W;
+        return W*y+x;
     }
     int axial_x(int i) const { return i%W - i/W/2; }
     int offset(int i, int dx, int dy) const {
@@ -109,7 +112,7 @@ public:
     bool lake(int i) const { return water_size[i] > 0 && water_size[i] <= 9; }
     bool coastal(int i, int min_size = 0) const {
         return !water(i) && any(i, [&](int j) {
-            return water(j) && !impassable(j) && water_size[j] >= min_size;
+            return water_size[j]>=min_size && water(j) && (feature[j]<0 || !impassable(j));
         });
     }
     Area& region(int i) { return areas.at(area[i] & 65535); }

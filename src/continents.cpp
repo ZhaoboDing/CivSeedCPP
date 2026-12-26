@@ -1,61 +1,50 @@
 #include "civseed/world.hpp"
+#include "components.hpp"
+#include "rings.hpp"
+#include "map_avx2.hpp"
 #include <numeric>
 #include <stdexcept>
 
 namespace civseed {
 
+void detail::Components::assign_areas(World& w) const {
+    w.areas.clear();
+    const bool has_coast=std::any_of(w.water_size.begin(),w.water_size.end(),[](int n){return n>=10;});
+    visit([&](int i,int end,int first,int size) {
+        if (i==first) {
+            int slot=int(w.areas.size());
+            w.area[i]=((slot+1)<<16)|slot;
+            w.areas.push_back({w.water(i),w.is_mountain(i),size});
+        }
+        int id=w.area[first];
+        auto& group=w.areas[id&65535];
+        for (;i<end;++i) {
+            w.area[i]=id;
+            group.rivers+=(w.river[0][i] | w.river[1][i] | w.river[2][i])!=0;
+            // Coast classification sees the previous water-body sizes.
+            if (has_coast && !group.flat_coast && !group.water && w.terrain[i]%3==0 && w.coastal(i,10))
+                group.flat_coast=true;
+        }
+    });
+}
+
 void World::recalculate() {
-    areas.clear();
-    area.assign(N,-1);
-    Grid queue;
-    queue.reserve(N);
-    Grid sizes(N,0);
-    // Passability and water are stable for this flood fill. Evaluate each
-    // tile once, including ice and blocking wonders.
+    detail::Components groups;
     std::vector<unsigned char> kind(N);
     bool split_water=false;
     for (int i=0;i<N;++i) {
-        kind[i]=2*int(water(i))+int(impassable(i));
-        split_water|=feature[i]==ice || wonder(feature[i]);
+        bool blocks=feature[i]==ice || wonder(feature[i]);
+        split_water|=blocks;
+        kind[i]=2*int(water(i))+int(blocks ? impassable(i) : is_mountain(i));
     }
-    for (int i = 0; i < N; ++i) {
-        if (area[i] >= 0) continue;
-        int slot = static_cast<int>(areas.size());
-        int id = ((slot+1)<<16) | slot;
-        Area group{water(i),is_mountain(i)};
-        queue.assign(1,i);
-        area[i] = id;
-        for (std::size_t k = 0; k < queue.size(); ++k) {
-            int p = queue[k];
-            if (river[0][p] || river[1][p] || river[2][p]) ++group.rivers;
-            // Coast counts see the previous water-body sizes.
-            if (terrain[p]%3 == 0 && coastal(p,10)) group.flat_coast = true;
-            for (int j : neighbors(p)) {
-                if (j < 0 || area[j] >= 0 || kind[j]!=kind[i])
-                    continue;
-                area[j] = id;
-                queue.push_back(j);
-            }
-        }
-        group.size = static_cast<int>(queue.size());
-        areas.push_back(group);
-        if (group.water) for (int j : queue) sizes[j] = group.size;
-    }
+    groups.build(*this,kind);
+    groups.assign_areas(*this);
     // Ice and impassable wonders split areas but do not split bodies of water.
     if (split_water) {
-        sizes.assign(N,0);
-        for (int i=0;i<N;++i) if (water(i) && !sizes[i]) {
-            queue.assign(1,i);
-            sizes[i]=1;
-            for (std::size_t k=0;k<queue.size();++k)
-                for (int j : neighbors(queue[k])) if (j>=0 && water(j) && !sizes[j]) {
-                    sizes[j]=1;
-                    queue.push_back(j);
-                }
-            for (int j : queue) sizes[j]=int(queue.size());
-        }
+        for (auto& k:kind) k>>=1;
+        groups.build(*this,kind);
     }
-    water_size.swap(sizes);
+    groups.water_sizes(*this);
 }
 
 namespace {
@@ -189,6 +178,7 @@ void World::stamp_continents() {
             ++regions;
         } else {
             for (int i : seeds) g[i] = types[regions++];
+            seeds.reserve(N);
             spread(*this,g,seeds,unclaimed);
             for (int i = 0; i < N; ++i) if (g[i] >= 0) continent[i] = g[i];
         }
@@ -292,52 +282,58 @@ Grid table_order(const Grid& keys) {
 }
 }
 
+// Water and off-map positions use zero, unlabelled land uses one.
+std::vector<unsigned char> detail::borders(const World& w) {
+    std::vector<unsigned char> result(w.N,4);
+#ifdef CIVSEED_HAS_AVX2
+    static const bool avx2=avx2_available();
+    if (avx2 && w.W>=32) {
+        const int width=w.W, pitch=width+8;
+        std::vector<unsigned char> padded(pitch*(w.H+8));
+        for (int y=0;y<w.H;++y) {
+            auto row=padded.data()+(y+4)*pitch+4;
+            for (int x=0;x<width;++x) {
+                int i=y*width+x;
+                row[x]=w.water(i) ? 0 : w.continent[i]+2;
+            }
+            if (w.wraps) for (int j=0;j<4;++j) {
+                row[j-4]=row[width+j-4];
+                row[width+j]=row[j];
+            }
+        }
+        borders_avx2(padded.data(),result.data(),width,w.H);
+        return result;
+    }
+#endif
+    const auto& nearby=rings(w);
+    std::vector<unsigned char> labels(w.N+1);
+    for (int i=0;i<w.N;++i) labels[i]=w.water(i) ? 0 : w.continent[i]+2;
+    for (int i=0;i<w.N;++i) if (labels[i]>=2) {
+        for (int k=0;k<36;++k) {
+            auto c=labels[nearby[i][k]];
+            if (c && c!=labels[i]) {
+                result[i]=k<6 ? 1 : k<18 ? 2 : 3;
+                break;
+            }
+        }
+    }
+    return result;
+}
+
 void World::add_volcanoes() {
     rng.map.set_stage("volcanoes");
-    Grid boundary(N,4),ids;
-    // Four extra rows/columns on each side remove all wrapping and clipping
-    // from the ring tests. Zero is water or outside, one is unlabelled land.
-    const int pitch=W+8;
-    std::vector<unsigned char> padded(pitch*(H+8)),blocked(N);
-    auto pos=[&](int i){return i+8*(i/W)+4*pitch+4;};
-    for (int y=0;y<H;++y) {
-        auto row=padded.data()+(y+4)*pitch+4;
-        for (int x=0;x<W;++x) {
-            int i=y*W+x;
-            row[x]=water(i) ? 0 : continent[i]+2;
-        }
-        if (wraps) for (int j=0;j<4;++j) {
-            row[j-4]=row[W+j-4];
-            row[W+j]=row[j];
-        }
-    }
-    // Concentric axial rings, selected by row parity.
-    int offsets[2][36];
-    for (int y=0;y<2;++y) {
-        int k=0;
-        for (int d=1;d<=3;++d)
-            for (int r=-d;r<=d;++r) for (int q=-d;q<=d;++q)
-                if (norm(q,r)==d) offsets[y][k++]=r*pitch+q+(y+4+r)/2-2;
-    }
-    auto border=[&](int i) {
-        auto p=padded.data()+pos(i);
-        if (*p<2) return 4;
-        auto off=offsets[(i/W)&1];
-        for (int k=0;k<36;++k) {
-            auto v=p[off[k]];
-            if (v && v!=*p) return k<6 ? 1 : k<18 ? 2 : 3;
-        }
-        return 4;
-    };
+    auto boundary=detail::borders(*this);
+    Grid ids;
+    std::array<bool,43> seen{};
+    const auto& rings=detail::rings(*this);
+    std::vector<unsigned char> blocked(N+1);
     int lands = 0, borders = 0;
     for (int i = 0; i < N; ++i) {
-        boundary[i] = border(i);
         if (boundary[i] <= 3) ++borders;
         if (plots[i] != ocean) ++lands;
-        if (continent[i] >= 0 && std::find(ids.begin(),ids.end(),continent[i]) == ids.end())
-            ids.push_back(continent[i]);
+        if (continent[i]>=0) seen[continent[i]]=true;
     }
-    std::sort(ids.begin(),ids.end());
+    for (int i=0;i<int(seen.size());++i) if (seen[i]) ids.push_back(i);
     ids = table_order(ids);
     const bool primal = options_.script==Script::primordial;
     const double desired = primal ? lands*4.0/(50*(5-age_/2)) : lands / (50.0*(8-age_));
@@ -353,22 +349,19 @@ void World::add_volcanoes() {
         ++placed;
         // Mark the exclusion disks once instead of scanning all earlier
         // volcanoes at every tile. The second pass also excludes ring four.
-        for (int q=-4;q<=4;++q) for (int r=-4;r<=4;++r) {
-            int d=norm(q,r);
-            if (d>4) continue;
-            int j=offset(i,q,r);
-            if (j>=0) blocked[j]|=d<=3 ? 3 : 1;
-        }
+        blocked[i]=3;
+        for (int k=0;k<60;++k) blocked[rings[i][k]]|=k<36 ? 3 : 1;
     };
     std::array<Grid,43> lonely;
     int total = 0;
     columns([&](int i) {
         if (plots[i] == ocean || (blocked[i]&2)) return;
-        int n = count(i,[&](int j){ return is_mountain(j); });
-        if (n == 6) return;
-        int d = boundary[i];
+        int d=boundary[i];
+        if (d>3 && plots[i]!=mountain) return;
+        int n=count(i,[&](int j){ return is_mountain(j); });
+        if (n==6) return;
         if (d > 3) {
-            if (continent[i]>=0 && plots[i] == mountain && (n == 0 || n == 2 || n == 3)) {
+            if (continent[i]>=0 && (n == 0 || n == 2 || n == 3)) {
                 lonely.at(continent[i]).push_back(i);
                 ++total;
             }

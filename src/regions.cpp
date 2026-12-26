@@ -1,4 +1,5 @@
 #include "regions.hpp"
+#include "components.hpp"
 
 namespace civseed {
 namespace {
@@ -55,8 +56,7 @@ bool World::fresh(int i) const {
     return on_river(i) || source(i) || any(i,source);
 }
 
-int Regions::fertility(int i, const Region* r, const Grid* sorted_starts) const {
-    int penalty = 0;
+int Regions::fertility(int i, const Region* r, int penalty) const {
     if (r) {
         int x = i%w.W, y = i/w.W;
         // All four cut checks in the reference compare the Y coordinate.
@@ -66,14 +66,8 @@ int Regions::fertility(int i, const Region* r, const Grid* sorted_starts) const 
         if (mx == r->east || my == r->north) return 0;
         penalty = std::abs((x-mx)*10/(r->east-mx)) + std::abs((y-my)*10/(r->north-my));
     }
-    if (sorted_starts) {
-        int radius = 6;
-        for (int p : *sorted_starts) if (p >= 0) {
-            radius /= 2;
-            penalty = std::max(penalty,25*std::clamp(radius+3-w.distance(i,p),0,4));
-        }
-    }
-    return std::max(0,(100-penalty)*w.plot_fertility(i)/100);
+    int base=initial_resource[i]==w.resource[i] ? initial_fertility[i] : w.plot_fertility(i);
+    return (100-penalty)*base/100;
 }
 
 int World::plot_fertility(int i) const {
@@ -93,19 +87,17 @@ int World::plot_fertility(int i) const {
 }
 
 Regions::Regions(const World& world, unsigned major_count) : w(world) {
+    initial_resource=w.resource;
+    initial_fertility=w.grid(0);
     mass=w.grid();
     // Landmasses are cached before the wonders change any terrain.
-    Grid queue;
-    for (int i = 0; i < w.N; ++i) if (mass[i] < 0) {
-        mass[i] = i;
-        queue.assign(1,i);
-        for (std::size_t k = 0; k < queue.size(); ++k)
-            for (int j : w.neighbors(queue[k])) {
-                if (j < 0 || mass[j] >= 0 || bool(w.water_size[i]) != bool(w.water_size[j])) continue;
-                mass[j] = i;
-                queue.push_back(j);
-            }
-    }
+    detail::Components bodies;
+    std::vector<unsigned char> water(w.N);
+    for (int i=0;i<w.N;++i) water[i]=w.water_size[i]!=0;
+    bodies.build(w,water);
+    bodies.visit([&](int i,int end,int first,int) {
+        std::fill(mass.data()+i,mass.data()+end,first);
+    });
     std::vector<Region> groups;
     for (int i = 0; i < w.N; ++i) {
         if (w.continent[i] < 0) continue;
@@ -115,7 +107,8 @@ Regions::Regions(const World& world, unsigned major_count) : w(world) {
             groups.push_back({w.continent[i],mass[i],x,x,y,y});
             it = groups.end()-1;
         }
-        it->fertility += fertility(i);
+        initial_fertility[i]=w.plot_fertility(i);
+        it->fertility+=initial_fertility[i];
         if (x < it->west) it->west = x;
         else if (x > it->east) it->east = x;
         else if (y < it->south) it->south = y;
@@ -198,12 +191,26 @@ void Regions::divide(std::vector<Region>& parts, unsigned n) const {
 void Regions::plan_minors() {
     Grid sorted = w.starts;
     std::sort(sorted.begin(),sorted.end());
+    // Only a small disk around each assigned major changes the totals.
+    // The sorted order determines the radius. Later cuts use unpenalized values.
+    Grid penalty(w.N);
+    int radius=6;
+    for (int p:sorted) if (p>=0) {
+        radius/=2;
+        int d=radius+2;
+        for (int q=-d;q<=d;++q) for (int r=-d;r<=d;++r) {
+            int distance=w.norm(q,r);
+            if (distance>d) continue;
+            int i=w.offset(p,q,r);
+            if (i>=0) penalty[i]=std::max(penalty[i],25*std::min(d+1-distance,4));
+        }
+    }
     minors.insert(minors.end(),majors.begin(),majors.end());
     for (Region& r : minors) {
         r.divisions = r.fertility = 0;
         for (int y = r.south; y <= r.north; ++y) for (int x = r.west; x <= r.east; ++x) {
             int i = y*w.W+x;
-            if (contains(r,i)) r.fertility += fertility(i,nullptr,&sorted);
+            if (contains(r,i)) r.fertility += fertility(i,nullptr,penalty[i]);
         }
     }
     divide(minors,static_cast<unsigned>(w.players.minors.size()));

@@ -1,5 +1,8 @@
 #include "civseed/world.hpp"
 #include "climate.hpp"
+#include "rings.hpp"
+#include "map_avx2.hpp"
+#include <mutex>
 #include <stdexcept>
 #include <optional>
 #include "civseed/order.hpp"
@@ -18,7 +21,7 @@ World World::generate(std::uint32_t map_seed, std::uint32_t game_seed,
     LakesPrefix prefix(map_seed,game_seed,trace,options);
     auto resolved = resolve_players(prefix.game_stream(),setup,options.size);
     prefix.finish();
-    World result(prefix,resolved,resources);
+    World result(prefix,std::move(resolved),resources);
     result.run_until(until);
     return result;
 }
@@ -68,8 +71,32 @@ HexGrid::HexGrid(MapSize size,bool horizontal)
     adjacency_ = table;
 }
 
+const detail::Rings& detail::rings(const World& w) {
+    struct Cache { std::once_flag init; Rings data; };
+    static std::array<Cache,2*sizes.size()> caches;
+    auto& cache=caches.at(2*static_cast<unsigned>(w.options().size)+w.wraps);
+    std::call_once(cache.init,[&] {
+        cache.data.resize(w.N);
+        int k=0;
+        for (int d=1;d<=4;++d) for (int r=-d;r<=d;++r) for (int q=-d;q<=d;++q) {
+            if (HexGrid::norm(q,r)!=d) continue;
+            for (int i=0;i<w.N;++i) {
+                int j=w.offset(i,q,r);
+                cache.data[i][k]=static_cast<std::uint16_t>(j<0 ? w.N : j);
+            }
+            ++k;
+        }
+    });
+    return cache.data;
+}
+
 void World::shuffle(Grid& indices) {
     // Lua removes a random member without changing the order of the remaining ones.
+#ifdef CIVSEED_HAS_AVX2
+    static const bool avx2=detail::avx2_available();
+    if (avx2 && indices.size()>=512 && indices.size()<=8192)
+        return detail::shuffle_avx2(rng.map,indices);
+#endif
     Grid pool = indices;
     for (auto& i : indices) {
         auto pos = rng.map.get(static_cast<int>(pool.size()), "Shuffling table entry - Lua");
@@ -104,7 +131,11 @@ World::World(const LakesPrefix& prefix, Roster resolved, ResourceSet resources, 
     auto f = prefix.fields();
     plots.assign(N+1, ocean);
     plots[0] = -1;
-    overlay(f[0],81+prefix.water_shift());
+    // The first layer starts with no land. No neighbor can block it and
+    // every seam ties at zero, so write the one-based overlay directly.
+    const int cut=f[0].height_from_percent(81+prefix.water_shift());
+    for (int y=0;y<H;++y) for (int x=0;x<W;++x)
+        plots[1+y*W+x]=f[0].sample(x,y)<cut ? land : ocean;
     overlay(f[1],88+prefix.water_shift());
     overlay(f[2],95+prefix.water_shift());
 
@@ -127,24 +158,24 @@ void World::generate_base() {
     int dry_min = dry.height_from_percent(tilted ? 75 : 75+16*(temperature_-2));
     int plain_min = plain.height_from_percent((temperature_ == 2 || tilted ? 50 : 44)-(primordial ? 6 : 0));
     const detail::ClimateLines climate_lines(temperature_,primordial);
-    columns([&](int i) {
-        int x=i%W, y=i/W;
+    for (int x=0;x<W;++x) for (int y=0;y<H;++y) {
+        int i=y*W+x;
         int radial = tilted ? std::abs(distance(i,cell(W/2,H/2))+rng.map.get(3,"Distance Roll")-2-H/2) : 0;
         if (plots[i] == ocean) {
             terrain[i] = any(i,[&](int j) { return plots[j] != ocean; }) ? coast : deep;
-            return;
+            continue;
         }
-        double lat = tilted ? radial*180.0/H : std::abs(H/2-y)/(H/2.0)+(128-variation->get_height(x,y))/1275.0;
+        double lat = tilted ? radial*180.0/H : std::abs(H/2-y)/(H/2.0)+(128-variation->sample(x,y))/1275.0;
         if (!tilted) lat=std::clamp(lat,0.,1.);
         int base = grass;
         if (lat >= (tilted ? 65 : climate_lines.snow)) base = snow;
         else if (lat >= (tilted ? 50 : climate_lines.tundra)) base = tundra;
-        else if (lat >= (tilted ? 10 : .2) && lat < (tilted ? 40 : climate_lines.desert) && dry.get_height(x,y) >= dry_min) base = desert;
-        else if (lat >= (tilted ? 9 : climate_lines.grass) && plain.get_height(x,y) >= plain_min) base = plains;
+        else if (lat >= (tilted ? 10 : .2) && lat < (tilted ? 40 : climate_lines.desert) && dry.sample(x,y) >= dry_min) base = desert;
+        else if (lat >= (tilted ? 9 : climate_lines.grass) && plain.sample(x,y) >= plain_min) base = plains;
         if ((terra || options_.script==Script::pangaea || options_.script==Script::mirror) && plots[i]==mountain &&
             any(i,[&](int j){ return plots[j]==ocean; })) plots[i] = hills;
         terrain[i] = base + (plots[i] == mountain ? 2 : plots[i] == hills ? 1 : 0);
-    });
+    }
     rng.map.set_stage("coasts");
     for (int pass = 0; pass < 3; ++pass) {
         Grid shallow;

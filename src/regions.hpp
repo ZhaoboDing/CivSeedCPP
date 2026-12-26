@@ -23,6 +23,9 @@ struct Region {
 
 struct RegionPlan {
     Grid mass;
+    // Shared across splits and fixed-map rerolls. Only the resource on the
+    // tile itself can change its base fertility during start placement.
+    Grid initial_resource, initial_fertility;
     std::vector<Region> majors, minors;
 };
 
@@ -44,7 +47,7 @@ struct detail::StartCache {
 
 class Regions : private RegionPlan {
     const World& w;
-    int fertility(int i, const Region* region = nullptr, const Grid* sorted_starts = nullptr) const;
+    int fertility(int i, const Region* region = nullptr, int penalty = 0) const;
     bool contains(const Region& r,int i) const {
         return w.continent[i] == r.continent && mass[i] == r.mass;
     }

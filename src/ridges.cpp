@@ -1,4 +1,5 @@
 #include "ridge_work.hpp"
+#include "map_avx2.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -8,11 +9,8 @@
 #endif
 
 namespace civseed {
-namespace {
-using detail::Plate;
-
 #ifdef CIVSEED_HAS_AVX2
-bool avx2_available() {
+bool detail::avx2_available() {
 #ifdef _MSC_VER
     int info[4];
     __cpuid(info,0);
@@ -28,6 +26,8 @@ bool avx2_available() {
 }
 #endif
 
+namespace {
+using detail::Plate;
 int distance(int dx, int dy) {
     return std::max({std::abs(dx), std::abs(dy), std::abs(dx + dy)});
 }
@@ -74,11 +74,11 @@ void Fractal::build_ridges(Random& rng, RidgeSpec spec) {
         throw std::invalid_argument("invalid ridge weights");
     const auto plates = detail::place(rng, nx_, ny_, spec.plates);
 #ifdef CIVSEED_HAS_AVX2
-    static const bool avx2 = avx2_available();
-    if (avx2 && !rng.trace_ && spec.flags && nx_==2*ny_ && (ny_==32 || ny_==64)
+    static const bool avx2 = detail::avx2_available();
+    if (avx2 && !rng.trace_ && nx_==2*ny_ && (ny_==32 || ny_==64)
         && plates.size()<=detail::max_plates && a+b<=16) {
         detail::ridge_avx2(data_.data(),nx_,ny_,spec,plates,rng.state());
-        const auto draws=std::uint32_t(nx_*ny_*plates.size());
+        const auto draws=spec.flags ? std::uint32_t(nx_*ny_*plates.size()) : 0u;
         rng.state_=detail::Jump::after(draws)(rng.state_);
         rng.calls_+=draws;
         update_levels();

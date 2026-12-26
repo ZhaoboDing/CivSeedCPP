@@ -1,4 +1,6 @@
 #include "civseed/fractal.hpp"
+#include "map_avx2.hpp"
+#include "ridge_work.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -31,6 +33,16 @@ Fractal::Fractal(Random& rng, FieldSpec spec, const Fractal* rifts) : spec_(spec
         refresh_border(true);
         refresh_border(false);
         step /= 2;
+#ifdef CIVSEED_HAS_AVX2
+        static const bool avx2=detail::avx2_available();
+        if (step==1 && avx2 && !rng.trace_ && (ny_==32 || ny_==64)) {
+            unsigned draws=(ex-nx_/2)*(ny_/2)+(nx_/2)*ey;
+            detail::refine_avx2(data_.data(),ex,ey,ny_,span,draws,rng.state_);
+            rng.state_=detail::Jump::after(draws)(rng.state_);
+            rng.calls_+=draws;
+            continue;
+        }
+#endif
         for (int x = 0; x < ex; x += step) {
             for (int y = 0; y < ey; y += step) {
                 int value;
@@ -93,12 +105,7 @@ void Fractal::refresh_border(bool x_axis) {
 int Fractal::get_height(int x, int y) const {
     if (x < 0 || y < 0 || x >= width() || y >= height())
         throw std::out_of_range("plot outside field");
-    const int i = x * dx_ / 1000, u = x * dx_ % 1000;
-    const int j = y * dy_ / 1000, v = y * dy_ % 1000;
-    const int low  = at(i,j) * (1000-u) + at(i+1,j) * u;
-    const int high = at(i,j+1) * (1000-u) + at(i+1,j+1) * u;
-    const int h = (low * (1000-v) + high * v) / 1000000;
-    return spec_.flags & percent ? h * 100 / 256 : h;
+    return sample(x,y);
 }
 
 std::vector<std::uint8_t> Fractal::height_map() const {

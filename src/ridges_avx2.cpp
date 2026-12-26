@@ -53,6 +53,31 @@ void ridge_avx2(Byte* data, int nx, int ny, RidgeSpec spec,
             _mm_load_si128(reinterpret_cast<const __m128i*>(offsets)));
     }
 
+    // The initial landmass field uses unperturbed distances. There are no
+    // noise draws, no directional bias and a plate center may have distance 0.
+    if (!spec.flags) {
+        const unsigned weight=spec.ridge_weight+spec.field_weight;
+        const unsigned reciprocal=(65536+weight-1)/weight;
+        for (int x=0;x<nx;++x) for (int y=0;y<ny;y+=32) {
+            auto lo=_mm256_set1_epi8(-1), hi=lo;
+            for (int k=0;k<count;++k) {
+                auto pos=table.distance+centers[k].base+x*256+y;
+                auto d=_mm256_loadu_si256(reinterpret_cast<const __m256i*>(pos));
+                hi=_mm256_min_epu8(hi,_mm256_max_epu8(lo,d));
+                lo=_mm256_min_epu8(lo,d);
+            }
+            alignas(32) Byte first[32], second[32];
+            _mm256_store_si256(reinterpret_cast<__m256i*>(first),lo);
+            _mm256_store_si256(reinterpret_cast<__m256i*>(second),hi);
+            Byte* out=data+x*(ny+1)+y;
+            for (int i=0;i<32;++i) {
+                int ridge=table.ratio[second[i]][first[i]];
+                out[i]=Byte(((ridge*spec.ridge_weight+out[i]*spec.field_weight)*reciprocal)>>16);
+            }
+        }
+        return;
+    }
+
     // Pack instructions work independently in each 128-bit half. Arrange
     // the initial states so the packed noise bytes are in column order.
     const auto next_cell=Jump::after(count);

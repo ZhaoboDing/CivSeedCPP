@@ -5,9 +5,12 @@
 namespace civseed {
 // table.sort comparison order, including the equal-key swaps observed in HKS.
 template<class T, class Less>
-void table_sort(std::vector<T>& a, Less less) {
+// Disjoint partitions past the requested prefix cannot change a tie in it.
+// Still perform the original swaps in every partition touching the prefix.
+void table_sort(std::vector<T>& a, Less less, int prefix = -1) {
+    if (prefix<0) prefix=static_cast<int>(a.size());
     auto partition = [&](auto&& self, int l, int r) -> void {
-        while (l < r) {
+        while (l < r && l < prefix) {
             if (less(a[r],a[l])) std::swap(a[l],a[r]);
             if (r-l == 1) return;
             const int m = (l+r)/2;
@@ -75,7 +78,7 @@ struct Ranked {
     int index;
     double score;
 };
-inline void highest_first(std::vector<Ranked>& rows) {
-    table_sort(rows,[](auto a, auto b) {return a.score > b.score;});
+inline void highest_first(std::vector<Ranked>& rows, int prefix = -1) {
+    table_sort(rows,[](auto a, auto b) {return a.score > b.score;},prefix);
 }
 } // namespace civseed

@@ -46,6 +46,16 @@ private:
     int index(int x, int y) const { return x * (ny_ + 1) + y; }
     std::uint8_t& at(int x, int y) { return data_[index(x,y)]; }
     int at(int x, int y) const { return data_[index(x,y)]; }
+    friend class World;
+    // Internal sampling loops already iterate inside the field rectangle.
+    int sample(int x, int y) const {
+        const int i=x*dx_/1000, u=x*dx_%1000;
+        const int j=y*dy_/1000, v=y*dy_%1000;
+        const int low=at(i,j)*(1000-u)+at(i+1,j)*u;
+        const int high=at(i,j+1)*(1000-u)+at(i+1,j+1)*u;
+        const int h=(low*(1000-v)+high*v)/1000000;
+        return spec_.flags & percent ? h*100/256 : h;
+    }
     void refresh_border(bool x_axis);
     void update_levels();
 };

@@ -1,5 +1,6 @@
 #include "civseed/world.hpp"
 #include "civseed/order.hpp"
+#include <bit>
 
 namespace civseed {
 namespace {
@@ -42,35 +43,75 @@ Grid types(Kind kind, bool sea, ResourceSet set) {
     return result;
 }
 
+// Invert the rule table once. Resource placement can only remove eligibility
+// from a tile, while its adjacent resource count changes independently.
+constexpr auto eligible = [] {
+    struct Index { Mask terrain[64]{}, feature[64]{}; } index;
+    for (int r=0;r<int(std::size(rules));++r) for (int k=0;k<64;++k) {
+        if (rules[r].terrain & bits(k)) index.terrain[k]|=bits(r);
+        if (rules[r].feature & bits(k)) index.feature[k]|=bits(r);
+    }
+    return index;
+}();
+
 struct Generator {
     World& w;
     int target;
+    std::vector<Mask> allowed;
+    Grid adjacent, offshore_tiles[2];
+    int water=0;
+    std::vector<Ranked> scores;
     double density() const { return target/100.0; }
-    int adjacent(int i) const {
-        int n = 0;
-        for (int j : w.neighbors(i)) if (j >= 0) n += w.resource_count[j];
-        return n;
+    Generator(World& world, int amount)
+        : w(world), target(amount), allowed(w.N), adjacent(w.N) {
+        std::vector<unsigned char> blocked(w.N), cold(w.N);
+        for (int i=0;i<w.N;++i) {
+            if (w.feature[i]==15 || w.feature[i]==World::ice) {
+                auto& mask=w.feature[i]==15 ? blocked : cold;
+                for (int j:w.neighbors(i)) if (j>=0) mask[j]=1;
+            }
+            if (w.resource_count[i]) for (int j:w.neighbors(i))
+                if (j>=0) adjacent[j]+=w.resource_count[i];
+        }
+        Mask luxuries=0;
+        for (int r=0;r<rule_count(w.resource_set());++r) if (World::luxury(r)) luxuries|=bits(r);
+        w.columns([&](int i) {
+            if (w.terrain[i]==World::coast && !cold[i]) ++water;
+            if (blocked[i] || w.resource[i]!=-1) return;
+            int f=w.feature[i];
+            auto mask=f<0 ? eligible.terrain[w.terrain[i]] : eligible.feature[f];
+            if (cold[i]) mask&=~luxuries;
+            if (w.lake(i)) mask&=~bits(32);
+            if ((mask & bits(49)) && !w.any(i,[&](int j){return !w.water(j);})) mask&=~bits(49);
+            allowed[i]=mask;
+            if (!mask || !w.water(i) || cold[i]) return;
+            double lat=std::abs(i/w.W-w.H/2)*200.0/w.H;
+            if (lat>35.1 && lat<100) offshore_tiles[1].push_back(i);
+            if (lat>0 && lat<35) offshore_tiles[0].push_back(i);
+        });
     }
-    bool cold(int i) const { return w.any(i,[&](int j){return w.feature[j] == World::ice;}); }
+    void put(int i, int r) {
+        w.set_resource(i,r);
+        allowed[i]=0;
+        for (int j:w.neighbors(i)) if (j>=0) ++adjacent[j];
+    }
     void place(int r, int n, Kind kind, const Grid& plots) {
-        std::vector<Ranked> scores;
+        scores.clear();
         const double strategic_factor = target > 30 ? 20.0 : target < 30 ? 10.0 : 15.0;
         double factor = kind == lux ? 3.75 : kind == strat ? strategic_factor : 1.1;
         for (int i : plots) {
-            if (!w.can_resource(i,r) || (kind == lux && cold(i))) continue;
-            int near = adjacent(i);
+            if (!(allowed[i]&bits(r))) continue;
+            int near = adjacent[i];
             double score = 500/((near+1)*factor) + w.rng.map.get(100,label);
             if (kind == other || near <= 1) scores.push_back({i,score});
         }
-        highest_first(scores);
+        highest_first(scores,n);
         for (int k = 0; k < n && k < static_cast<int>(scores.size()); ++k)
-            w.set_resource(scores[k].index,r);
+            put(scores[k].index,r);
     }
     void offshore(Kind kind) {
         auto resources = types(kind,true,w.resource_set());
         w.shuffle(resources);
-        int water = 0;
-        for (int i = 0; i < w.N; ++i) if (w.terrain[i] == World::coast && !cold(i)) ++water;
         constexpr int amounts[][6] = {{0,0,0,0,0,0},{1,1,1,2,2,2},{1,2,2,2,3,3},{2,2,3,3,4,4}};
         int water_type=script_info(w.options().script).sea_resources-1;
         const int amount = kind == lux ? amounts[water_type][int(w.options().size)] : int(water_type!=0);
@@ -84,16 +125,15 @@ struct Generator {
             const int r = resources[k];
             const int multiplier = kind == lux ? rules[r].sea : 1;
             int placed = 0;
-            w.columns([&](int i) {
-                double lat = std::abs(i/w.W-w.H/2)*200.0/w.H;
-                if ((high ? lat <= 35.1 || lat >= 100 : lat == 0 || lat >= 35) ||
-                    placed > frequency*multiplier || !w.water(i) || cold(i) || !w.can_resource(i,r)) return;
-                double score = w.rng.map.get(int(15*frequency+300),label) / ((1+adjacent(i))*factor);
+            for (int i:offshore_tiles[high]) {
+                if (placed > frequency*multiplier) break;
+                if (!(allowed[i]&bits(r))) continue;
+                double score = w.rng.map.get(int(15*frequency+300),label) / ((1+adjacent[i])*factor);
                 if (score*multiplier >= 85+5*frequency) {
-                    w.set_resource(i,r);
+                    put(i,r);
                     ++placed;
                 }
-            });
+            }
             if (placed) {
                 if (!odd) resources.erase(resources.begin());
                 odd = false;
@@ -104,27 +144,24 @@ struct Generator {
         auto resources = types(other,sea,w.resource_set());
         w.shuffle(resources);
         int available = 0, total = 0;
-        int entries[std::size(rules)]{};
-        Grid plots;
+        std::array<Grid,std::size(rules)> plots;
+        Mask choices=0;
+        for (int r:resources) choices|=bits(r);
         w.columns([&](int i) {
-            plots.push_back(i);
-            bool valid = false;
-            for (int r : resources) if (w.can_resource(i,r)) {
-                ++entries[r];
-                valid = true;
-            }
-            available += valid;
+            Mask valid=allowed[i]&choices;
+            available+=valid!=0;
+            for (;valid;valid&=valid-1) plots[std::countr_zero(valid)].push_back(i);
         });
         auto freq = [sea](int r){return sea ? rules[r].sea : rules[r].land;};
         std::vector<Ranked> order;
         for (int r : resources) {
             total += freq(r);
             // Table keys use the 1-based loop counter here, not the shuffled resource id.
-            order.push_back({r,double(entries[order.size()+1])});
+            order.push_back({r,double(plots[order.size()+1].size())});
         }
         table_sort(order,[](auto a, auto b){ return a.score < b.score; });
         double factor = density() * available * (100-21.7-19.33) / 100 / total * (sea && w.options().script!=Script::inlandsea && w.options().script!=Script::highlands ? 1.25 : 1);
-        for (auto [r,score] : order) place(r,int(factor*freq(r)),other,plots);
+        for (auto [r,score] : order) place(r,int(factor*freq(r)),other,plots[r]);
     }
 };
 } // namespace
