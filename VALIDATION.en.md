@@ -11,6 +11,23 @@ ctest --test-dir build -R "^(live_profiles|mapdump)$" --output-on-failure
 
 The first command runs the full suite. The second runs the two first-turn regression suites. Neither command needs the game or Python.
 
+## Standard Continents 344965 / 1
+
+**The turn-one MapDump confirmed plot 3375 (15, 40) for Victoria (Age of Steam).** The [Scout comparison](benchmarks/SCOUT.md) originally found plot 3515 in C++. The new capture used Gathering Storm, Standard Continents (84 × 54), Secret Societies only, eight players and twelve city-states with all remaining slots random. World age was New, resources Abundant, starts Legendary, and temperature, rainfall and sea level Standard.
+
+The game agreed with Scout on all 17 shared arrays and 20 starts. Before the fix, 965 distinct tiles and 19 player starts differed from the game in C++. The fixed generator matches **all 4,536 tiles across 27 fields**, all 20 starts, the roster and 36 inactive slots. This includes 567 resource tiles (38 ley lines), 35 villages and 24/25/25 coastal lowlands at levels 0/1/2.
+
+1. Scout and C++ agreed through cliffs. At wonder placement, the Fountain of Youth at (14, 37) left Everest's chosen center (17, 28) legal but blocked the remaining footprint. No Everest was placed. The standard placement path still flattened the center from grassland mountain to grassland. Custom layouts use a separate path.
+2. At the end of placement both streams had 548,710 map draws. The first differing draw was 548,717 during the fissure shuffle. The missing flat tile reduced the bound from 153 to 152. The actual tile 2369 received a geothermal fissure. The downstream differences included 897 resource types and 61 improvements.
+3. The CPU now resets the center on failed ordinary placement. GPU placement records a terrain-only edit, refreshes affected land masks and leaves the center available to filters. [Stage tests](tests/batch.cpp) compare all 14 checkpoints, including RNG states, and reject a false Everest hit. The [offline regression](tests/mapdump.cmake) uses the digest of the real capture. The first command below requires the local capture, the second runs offline.
+
+```powershell
+python -B tests/check_mapdump.py Continents_standard_m344965_g1 --leader victoria --direct-setup --digest --cli build/civseed.exe
+ctest --test-dir build -R "^(mapdump|paired_search|paired_device)$" --output-on-failure
+```
+
+**Additional Mirror check.** On Tiny Mirror `-8 / -4`, a later center probe cleared jungle required by an earlier candidate. The single-tile setter writes the selected feature directly (ID 39 on plot 1110). With Scout's continent draw bound corrected to 43 per prior captures, wonder placement, initial resources and all ten starts agreed. Six resource types still differed after start adjustments, including two bananas. This extra Mirror pair was not captured in-game. We kept the resource handling supported by earlier live checks.
+
 ## First-turn checks across all procedural profiles
 
 **104 games across 103 profiles matched on all 414,600 tiles and all 1,805 starts.** We launched new single-player games on Windows version 1.0.12.74 (1331792) and captured MapDump v3 before moving a unit. The [fixture list](tests/live_profiles.txt) contains the script, size, map seed and in-game digest for every test. The game seed is always one less than the map seed.
@@ -39,7 +56,7 @@ python -B tests/check_mapdump.py captures --direct-setup --cli build/civseed.exe
 python -B tests/live_matrix.py captures --config-log GameCoreAppConfig.log
 ```
 
-CTest replays the 104 new and 15 earlier digests offline. The Python commands need parsed `capture.json` files and the corresponding local log. Direct single-player launches can omit the Advanced Setup display list. In that case `--direct-setup` requires both gameplay and UI Secret Societies flags and matching GameInfo table fingerprints. To repeat a seed pair in one game process, use `--repeat-seeds` when creating the MapDump copy and collect each batch from a separate log segment. Raw logs, game scripts and saves are excluded.
+CTest replays the 104 matrix cases, 15 earlier captures and the separate Standard Continents regression below. The Python commands need parsed `capture.json` files and the corresponding local log. Direct single-player launches can omit the Advanced Setup display list. In that case `--direct-setup` requires both gameplay and UI Secret Societies flags and matching GameInfo table fingerprints. To repeat a seed pair in one game process, use `--repeat-seeds` when creating the MapDump copy and collect each batch from a separate log segment. Raw logs, game scripts and saves are excluded.
 
 ## Offline comparisons
 

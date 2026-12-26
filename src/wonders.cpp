@@ -153,8 +153,13 @@ struct Wonders {
     }
 
     void set(int i, const Rule& r) {
-        // The engine searches again with IgnoreExisting for standard multi-tile wonders.
-        Layout tiles = layout(i,r,r.shape == normal && r.size > 1);
+        // The single-tile setter writes directly. Mirror can clear a required
+        // neighbor between collecting its center choices and applying one.
+        Layout tiles = r.size == 1 ? Layout{i} : layout(i,r,r.shape == normal);
+        // The ordinary placement path resets the anchor even when an earlier
+        // wonder now excludes part of the footprint. No new feature is set.
+        if (tiles.empty() && r.shape == normal && !w.water(i))
+            w.terrain[i] -= w.terrain[i]%3;
         for (int p : {tiles.a,tiles.b,tiles.c,tiles.d}) {
             if (p<0) break;
             existing.push_back(p);

@@ -268,7 +268,13 @@ void BatchItem::restore_resident(World& w,std::span<const std::uint32_t> row,int
         skip(w.rng.map,row[6]);
         for (auto v:row.last(row[7])) {
             int i=v&8191,id=(v>>13)&63;
-            if (i>=w.N || !World::wonder(id)) throw std::runtime_error("invalid GPU wonder edit");
+            if (i>=w.N) throw std::runtime_error("invalid GPU wonder index");
+            // ID zero encodes a terrain reset without a placed wonder.
+            if (!id && !w.water(i)) {
+                w.terrain[i]-=w.terrain[i]%3;
+                continue;
+            }
+            if (!World::wonder(id)) throw std::runtime_error("invalid GPU wonder edit");
             w.feature[i]=id;
             if (World::wonder_lake(id)) {
                 if (!w.water(i)) for (int d=0;d<6;++d) {

@@ -174,11 +174,13 @@ def read_rows(path):
         return list(csv.DictReader(src))
 
 
-def check_difference(args, name, refs, hashes, rows):
-    # Keep this mismatch visible and fail closed on any extra differing seed.
+def check_grids(args, name, refs, hashes):
+    # Full batches must match. Optional CLI exports identify the individual
+    # pairs behind a mismatch, never override a failed comparison.
+    if all(r["grid_sha256"] == aggregate(hashes) for r in refs):
+        return
+    require(args.reference, f"{name}: grid mismatch. Supply --reference to locate differing pairs")
     import numpy as np
-    require(name == "continents" and args.reference,
-            f"{name}: grid mismatch. For Continents provide --reference with the roll.py output")
     source = args.reference / (name + "1")
     grids = {}
     for line in (source / "results.jsonl").read_bytes().splitlines():
@@ -188,15 +190,10 @@ def check_difference(args, name, refs, hashes, rows):
         with np.load(folder / "grid.npz") as grid:
             key = row["map_seed"], row["game_seed"]
             grids[key] = digest(grid, [(p["player"], p["plot"]) for p in pl if p["plot"] >= 0])
-            if key == (344965, 1):
-                require(45 not in grid["feature"] and pl[0]["plot"] == 3375, key)
     order = pairs(name)
     require(all(r["grid_sha256"] == aggregate([grids[k] for k in order]) for r in refs), name)
     diff = [k for k, h in zip(order, hashes) if grids[k] != h]
-    require(diff == [(344965, 1)], diff)
-    row = rows[order.index(diff[0])]
-    require(row["all"][2] == 3515 and "paititi" not in row, row)
-    print("WARNING: Continents 344965 / 1, Scout start 3375, C++ 3515. Throughput only.", flush=True)
+    raise RuntimeError(f"{name}: grid or starting plot mismatch for {diff}")
 
 
 def verify(args):
@@ -211,8 +208,7 @@ def verify(args):
             rows.append(expected(d))
         refs = [r for r in baseline if r["case"] == name]
         require(refs, name)
-        if any(r["grid_sha256"] != aggregate(hashes) for r in refs):
-            check_difference(args, name, refs, hashes, rows)
+        check_grids(args, name, refs, hashes)
         record(args.out / "grids.csv", "case pairs grid_sha256", [name, len(rows), aggregate(hashes)])
         truth[name] = {f: [v[f] for v in rows if f in v] for f in TASKS[name] if f != "hills"}
         print(name, {f: len(v) for f, v in truth[name].items()}, flush=True)
@@ -390,7 +386,7 @@ def main():
     parser.add_argument("out", type=Path)
     parser.add_argument("--scout", type=Path, help="upstream repository with compiled _mgfast")
     parser.add_argument("--roll", type=Path, help="with --scout, run unmodified roll.py into a fresh directory")
-    parser.add_argument("--reference", type=Path, help="local roll.py output for checking the documented exception")
+    parser.add_argument("--reference", type=Path, help="optional local roll.py exports to diagnose mismatches")
     parser.add_argument("--cpp", type=Path, help="CivSeedCPP executable")
     parser.add_argument("--large", type=int, default=0, help="longer C++ runs only, e.g. 4096")
     parser.add_argument("--latency", action="store_true", help="requires both --cpp and --scout")

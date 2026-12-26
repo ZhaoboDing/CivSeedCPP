@@ -117,7 +117,53 @@ ScanStats check_pairs(const Search& q,const PairRows& expected) {
     return st;
 }
 
+// On this live map the Everest anchor is legal, but its neighbors are
+// excluded by a previous wonder. Only the terrain reset survives.
+void blocked_wonder(Backend backend) {
+    Search q;
+    q.first=344965;
+    q.game_seed=1;
+    q.count=1;
+    q.setup.human="victoria";
+    q.options.script=Script::continents;
+    q.options.size=MapSize::standard;
+    q.resource_set=ResourceSet::secret_societies;
+    q.wonder=-1;
+    q.backend=backend;
+    auto ref=World::generate(344965,1,q.setup,"plots",nullptr,q.resource_set,q.options);
+    int seen=0;
+    for (auto stage:World::stages) q.filters.push_back({std::string(stage),[&](const World& w) {
+        if (seen++) require(ref.advance(),"missing reference stage");
+        same(ref,w);
+        if (w.stage()=="cliffs") require(w.terrain[2369]==2,"original mountain");
+        if (w.stage()=="wonders")
+            require(w.terrain[2369]==World::grass && w.feature[2369]==-1,"failed wonder terrain reset");
+        if (w.stage()=="fissures") require(w.rng.map.calls()==548869,"fissure shuffle");
+        return true;
+    }});
+    const auto result=scan_seeds(q,[](const Hit& h){require(h.start==3375,"live Victoria start");});
+    require(seen==int(std::size(World::stages)) && result.matched==1 && result.fallback.empty() &&
+            (backend==Backend::cpu || result.placement_maps==1),"blocked wonder checkpoints");
+    q.filters.clear();
+    q.wonder=10;
+    require(scan_seeds(q,[](const Hit&){}).matched==0,"failed placement counted as Everest");
+}
+
 void paired_cases(bool gpu) {
+    blocked_wonder(gpu ? Backend::device : Backend::cpu);
+    if (gpu) blocked_wonder(Backend::resident);
+    // Mirror selected a one-tile wonder before the last center probe
+    // cleared the required adjacent jungle (checked against Scout).
+    {
+        MapOptions options;
+        options.script=Script::mirror;
+        options.size=MapSize::tiny;
+        options.world_age=options.temperature=options.sea_level=options.rainfall=options.resources=4;
+        options.start=1;
+        options.apocalypse=true;
+        auto mirror=World::generate(-8,-4,{},"cliffs",nullptr,ResourceSet::secret_societies,options);
+        require(mirror.terrain[1110]==World::grass && mirror.feature[1110]==39,"Mirror single-tile setter");
+    }
     using A=RegionFilter::Anchor;
     using L=RegionFilter::Layer;
     Search q;

@@ -13,7 +13,7 @@ function(check_live seed game digest)
         list(SUBLIST ARGN 1 -1 profile)
         list(APPEND options ${profile})
     endif()
-    execute_process(COMMAND "${CLI}" lakes "${seed}" --game-seed "${game}" ${options} --detail mapdump
+    execute_process(COMMAND "${CLI}" generate "${seed}" --game-seed "${game}" ${options} --detail mapdump
         RESULT_VARIABLE status OUTPUT_VARIABLE json)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "Failed to reproduce ${seed} / ${game}")
@@ -66,3 +66,5 @@ check_live(117 116 90e6c23359dc1408bd698efc8c8b6e709012693923fbd5b09145b2cf30240
     ${alexander} --world-age 2 --resources 1 --temperature 1 --rainfall 1 --sea-level 4)
 check_live(120 119 4df41d5847bc9d8c2d2a0b4d9c9d4cc6ec55655f0e13d67b28c5b391ca3232dd
     ${alexander} --world-age 3 --resources 3 --temperature 2 --rainfall 1 --sea-level 2)
+check_live(344965 1 9022ffded26cbca0130e66f7385954b641a9bc19a8739919d4d7949c40fbe579
+    secret-societies --map continents --size standard --leader victoria --world-age 1 --resources 3 --start 3)

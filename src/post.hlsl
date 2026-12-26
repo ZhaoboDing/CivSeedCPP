@@ -127,7 +127,8 @@ uint2 allowed(int i,bool icy) {
     return mask;
 }
 // A legal center must stay more than eight hexes from any earlier tile.
-// Its local terrain constraints therefore still match the initial masks.
+// Failed standard layouts can still flatten their anchor. Refresh nearby
+// masks in that case, leaving the original scored candidate list intact.
 // IgnoreExisting only relaxes the occupied-feature check, never distance.
 bool eligible(uint base,int j,uint k,bool ignore) {
     return j>=0 && !(tile(j)&EXCLUDED) && (ignore || !feature(j)) &&
@@ -1223,9 +1224,22 @@ void placeSelected(uint m,uint t) {
                 orderKeys(scores,groupTotal,false);
                 p=work[scores]&8191;
             }
-            if (!(cells[p]&EXCLUDED)) {
+            if (eligible(base,p,k,false)) {
                 uint id=rules[40+6*k],size=rules[41+6*k],kind=rules[42+6*k];
                 int4 layout=layoutAt(base,p,k,kind==0 && size>1);
+                if (layout.x<0 && kind==0 && !wet(p) && (cells[p]&31)%3) {
+                    // ID zero records only the terrain change. Do not exclude
+                    // neighbors or count the failed feature as a search hit.
+                    live[rec+16+numEdits++]=p;
+                    cells[p]-=(cells[p]&31)%3;
+                    [loop] for (uint d=0;d<7;++d) {
+                        int j=d==6 ? int(p) : adj(p,d);
+                        if (j<0 || wet(j)) continue; // ice restrictions are water-only
+                        uint2 updated=allowed(j,false);
+                        work[base+2*j]=updated.x;
+                        work[base+2*j+1]=updated.y;
+                    }
+                }
                 [loop] for (uint j=0;j<4;++j) {
                     int i=layout[j];
                     if (i<0) break;
@@ -1275,7 +1289,9 @@ void centered(uint m) {
         uint key=lanes[idx],k=key>>13,i=key&8191;
         uint id=rules[40+6*k],kind=rules[42+6*k];
         bool ignore=kind==0 && rules[41+6*k]>1;
-        if (eligible(base,i,k,ignore)) {
+        // A single-tile choice is already validated when its center is
+        // probed. Later probes may clear a required neighboring feature.
+        if (rules[41+6*k]==1 || eligible(base,i,k,ignore)) {
             int4 shape=layoutAt(base,i,k,ignore);
             [loop] for (uint j=0;j<4;++j) {
                 if (shape[j]<0) break;
@@ -1283,6 +1299,8 @@ void centered(uint m) {
                 if (id==wanted) hit=true;
             }
         }
+        if (!edits && kind==0 && !wet(i) && (cells[i]&31)%3)
+            live[rec+16+edits++]=i; // same terrain-only reset as ordinary placement
     }
     live[rec+7]=uint(count>0);
     live[rec+8]=edits;
@@ -1302,7 +1320,7 @@ bool regionCapacity(uint rec) {
         if (id==8 || id==9 || id==25) terrain=15;
         else if (terrain<15) terrain-=terrain%3;
         cells[i]=(cells[i]&~31u)|terrain;
-        putFeature(i,id+1);
+        if (id) putFeature(i,id+1);
     }
     [loop] for (uint r=0;r<numRegions;++r) {
         uint4 rule=regionRules[r];
@@ -1335,8 +1353,11 @@ bool regionCapacity(uint rec) {
 // cannot create additional bare flat/hill tiles. Ignore occupancy here.
 bool adjacentCapacity(uint rec) {
     uint count=live[rec+8],horses=0,iron=0;
-    [loop] for (uint k=0;k<count;++k)
-        putFeature(live[rec+16+k]&8191,63); // exclude every wonder edit
+    [loop] for (uint k=0;k<count;++k) {
+        uint e=live[rec+16+k],i=e&8191;
+        if ((e>>13)&63) putFeature(i,63);
+        else cells[i]-=(cells[i]&31)%3;
+    }
     [loop] for (uint a=0;a<count;++a) {
         uint e=live[rec+16+a];
         if (((e>>13)&63)!=wanted) continue;
