@@ -131,13 +131,45 @@ $map.starts[0] -join ','
 
 ## 批量筛选
 
+以下新增参数需要从当前源码构建。上面的 v0.7.0 下载包仍使用旧版 CPU 筛选器。
+
+```powershell
+.\civseed.exe scan 100000 --count 12288 --map lakes --size tiny --threads 16 --backend auto --batch-size 256 --mode secret-societies --stats
+.\civseed.exe scan 100000 --count 1000 --map continents --size standard --wonder none --min-land 1200 --min-river-tiles 80 --min-resource 42=5 --min-resource 43=3 --threads 16 --stats
+```
+
+- 默认 `--backend cpu`。原生 Windows DirectCompute 构建的 `scan --backend terrain` 覆盖全部 103 种有效组合。17 种随机地图各支持六种尺寸，镜像地图只支持极小尺寸，需指定 `--start 1` 或 `--start 2`。GPU 负责分形场、陆块重试、岛屿叠加、山脊、气候、浅海扩展、镜像和地形筛选，只回传通过筛选的地图格子。CPU 恢复区域信息并继续生成后续内容，包括资源和出生点。详见[验证范围与实测性能](benchmarks/TERRAIN.md)。
+- `--backend gpu` 在上述换图任务中使用完整地形路径。固定地图重抽或仅含山脊内核的构建使用山脊路径。`--backend ridges` 可以强制只在 GPU 计算终段山脊。显式选择这些 GPU 后端时设备不可用会报错。
+- `--backend auto` 在每批至少 128 张时才尝试显卡。输入门槛为极小千湖 8192 张，标准或巨大千湖 4096 张，大陆和盘古任意尺寸 4096 张。决斗和极小盘古自动选用仅山脊后端。原生 Windows 版还对[新增的 13 种组合](benchmarks/TERRAIN.md)启用完整 GPU 地形，需每批至少 256 张、总量至少 4096 张，适用于极小镜像和此次新增脚本中除高地、内海外的 12 种标准地图。其余任务包括固定地图重抽走 CPU。自动模式设备故障会报告并回退 CPU。`--batch-size` 范围 1～512，默认 256。
+- `--wonder` 默认 `paititi`，也支持自然奇观特征 ID（6～29、36～45）。`none` 取消奇观条件，距离列为 −1，相邻马和铁列为 0，此时不能设置奇观距离或相邻资源门槛。
+- `--min-land` 统计基础地形阶段的陆地格数，`--min-river-tiles` 统计河流阶段临河格数。`--min-resource ID=数量` 统计出生点调整后的全图资源格数，可重复指定。各条件取交集。`--stats` 将输入数、命中数、GPU 处理的地图数和各阶段淘汰数写入标准错误，CSV 仍按种子升序输出。
+- [C++ API](include/civseed/scan.hpp) 支持在全部 14 个阶段注册只读谓词。筛选在多个工作线程并发运行，回调需要线程安全。固定地图会复用资源阶段或首个更早的谓词阶段，保证每次检查都能看到该局玩家名单。详见[C++ 示例](benchmarks/BATCH.md)和[异步流水线报告](benchmarks/PIPELINE.md)。
+
+筛选器逐格预计算自然奇观候选资格，按原顺序放置奇观。固定地图复用资源检查点时，按是否占用海洋出生位分别缓存主要文明分区、初选位置以及初选后的资源和随机数状态。每局仍独立处理领袖偏好和城邦选址。GPU 计算与相邻批次的 CPU 工作并行，最多保留两批处理中地图。内存有限时可调低 `--batch-size`。
+
+### GPU 地形组合筛选
+
+请使用当前源码编译的程序。上方链接的 v0.7.0 发布版还没有 GPU 筛选功能。
+
+```powershell
+.\civseed.exe scan 100000 --count 4096 --map shuffle --size standard --mode secret-societies --min-land 907 --min-hills 181 --min-mountains 22 --min-terrain 4=45 --backend terrain --threads 16 --stats
+.\civseed.exe scan 100000 --count 8192 --map lakes --size tiny --mode secret-societies --min-land 1995 --backend terrain --threads 16 --stats
+.\civseed.exe scan 100000 --count 4096 --map continents --size standard --mode secret-societies --min-land 1587 --min-hills 317 --min-mountains 58 --min-terrain 15=635 --min-terrain 4=86 --backend terrain --threads 16 --stats
+```
+
+所有地形门槛都在 `base` 阶段统计，早于火山和奇观放置。大陆示例要求至少 1587 格陆地、317 格丘陵、58 格山脉、635 格海岸和 86 格平原丘陵。平原丘陵同时计入陆地、丘陵和平原丘陵。`--min-terrain ID=数量` 支持 0～16 的地形编号，同一编号重复指定时取最大值。纯 CPU 和 `scan-games` 也支持相同条件。
+
+`terrain_maps` 为进入 GPU 地形流程的种子总数，`gpu_rejected` 为显卡提前淘汰数。`upload_bytes` 与 `readback_bytes` 统计批次有效载荷，不含设备初始化。若注册了更早的 `plots` 自定义回调，所有地图都需先由回调检查，地形门槛改由 CPU 检查。
+
+### 帕依提提示例
+
 ```powershell
 .\civseed.exe scan 0 --count 10000 --leader victoria --threads 8 --max-distance 4 --min-horses 1 --min-iron 1 --out hits.csv
 ```
 
-从给定地图种子起连续枚举 `--count` 张。只返回含帕依提提的地图，按种子升序输出 CSV。距离按玩家 0 出生点到最近一格奇观的六边形步数计算。相邻马、铁按所有奇观格的相邻地块去重，均为下限。省略三个筛选项即不限制。默认单线程，支持 1 到 256 个工作线程。
+从给定地图种子起连续枚举 `--count` 张。默认返回含帕依提提的地图，按种子升序输出 CSV。距离按玩家 0 出生点到最近一格奇观的六边形步数计算。相邻马、铁按所有奇观格的相邻地块去重，均为下限。省略三个筛选项即不限制。默认单线程，支持 1 到 256 个工作线程。
 
-程序在奇观放置后淘汰没有帕依提提的种子。保留的地图继续生成至村庄阶段，再统计最终资源，避免遗漏传奇开局追加的资源。结果分批输出，内存不随种子总数累积。
+程序在奇观放置后淘汰没有帕依提提的种子。保留的地图继续生成至出生点阶段，再统计最终资源，避免遗漏传奇开局追加的资源。结果分批输出，内存不随种子总数累积。
 
 若要固定一张地图，只枚举游戏种子，可用以下命令。
 
@@ -145,7 +177,7 @@ $map.starts[0] -join ','
 .\civseed.exe scan-games 1223 --game-seed 0 --count 14 --leader victoria --threads 4 --max-distance 1 --min-horses 2
 ```
 
-上述命令返回游戏种子 5。另加 `--mode secret-societies --min-iron 1` 可复现旧结果 0、2、9、12。`scan-games` 复用分配出生点前的地图和地图随机状态，每个游戏种子独立抽取名单、放置玩家与城邦、调整资源、生成村庄，然后应用筛选条件。`scan` 改变地图种子并使用同一个游戏种子。两条命令都只筛选帕依提提。
+上述命令返回游戏种子 5。另加 `--mode secret-societies --min-iron 1` 可复现旧结果 0、2、9、12。`scan-games` 复用分配出生点前的地图和地图随机状态，每个游戏种子独立抽取名单、放置玩家与城邦并调整资源，然后应用筛选条件。`scan` 改变地图种子并使用同一个游戏种子。两条命令使用相同的筛选参数。
 
 ## 阶段和调试
 
@@ -188,7 +220,7 @@ if(MINGW)
 endif()
 ```
 
-链接 CMake 目标 `civseed`。`World::generate` 的 `PlayerSetup` 重载末尾依次接收资源表和 `MapOptions`。资源表为 `ResourceSet::standard` 或 `ResourceSet::secret_societies`（兼容别名 `ResourceSet::ley_lines`），对应筛选接口的 `Search::resource_set`。`MapOptions` 对应 `Search::options`，使用 `apocalypse=true` 开启天启。分配初始资源之后的检查点会保留所选资源表和地图设置。可用 `advance()` 推进单个阶段。在出生点分配前可复制状态并调用 `reroll()`。该方法只重置游戏随机流并解析名单，不推进地图随机流。每份副本的网格和随机状态独立，可选跟踪器指针由调用者管理。并行任务应各自持有跟踪器或关闭跟踪。各类地块属性使用独立的连续数组，CPU 任务按种子划分。尚无 SIMD 或 GPU 后端。
+链接 CMake 目标 `civseed`。`World::generate` 的 `PlayerSetup` 重载末尾依次接收资源表和 `MapOptions`。资源表为 `ResourceSet::standard` 或 `ResourceSet::secret_societies`（兼容别名 `ResourceSet::ley_lines`），对应筛选接口的 `Search::resource_set`。`MapOptions` 对应 `Search::options`，使用 `apocalypse=true` 开启天启。分配初始资源之后的检查点会保留所选资源表和地图设置。可用 `advance()` 推进单个阶段。在出生点分配前可复制状态并调用 `reroll()`。该方法只重置游戏随机流并解析名单，不推进地图随机流。每份副本的网格和随机状态独立，可选跟踪器指针由调用者管理。并行任务应各自持有跟踪器或关闭跟踪。各类地块属性使用独立的连续数组，CPU 任务按种子划分。使用 `Search::min_land`、`min_hills`、`min_mountains` 和 `min_terrain[id]` 在所选后端筛选基础地形。
 
 ## 从源码构建和离线验收
 
@@ -200,6 +232,8 @@ cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Rel
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+配置 CMake 时加上 `-DCIVSEED_D3D11=OFF` 即可构建纯 CPU 版。原生 Windows 构建可用 `-DCIVSEED_D3D11=ON -DCIVSEED_TEST_GPU=ON` 启用显卡差异测试。
 
 也可使用 Visual Studio 2022 的 C++ 工具，使用独立构建目录。
 

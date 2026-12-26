@@ -6,6 +6,7 @@
 #include <vector>
 
 namespace civseed {
+namespace detail { struct BatchItem; }
 
 enum Flag {
     wrap_x = 1, wrap_y = 2, percent = 4, polar = 8, center_rift = 16, invert = 32
@@ -36,6 +37,7 @@ public:
     std::vector<std::uint8_t> height_map() const; // row major
 
 private:
+    friend struct detail::BatchItem;
     FieldSpec spec_;
     int nx_, ny_, dx_, dy_;
     std::vector<std::uint8_t> data_;

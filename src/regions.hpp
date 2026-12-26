@@ -1,6 +1,7 @@
 #pragma once
 #include "civseed/world.hpp"
 #include "civseed/order.hpp"
+#include <mutex>
 
 namespace civseed {
 struct Yield {
@@ -20,11 +21,27 @@ struct Region {
     bool cut_w = false, cut_e = false, cut_s = false, cut_n = false;
 };
 
-class Regions {
-    const World& w;
-    Grid mass = w.grid();
+struct RegionPlan {
+    Grid mass;
     std::vector<Region> majors, minors;
-    int fertility(int i, const Region* region = nullptr, bool exclude = false) const;
+};
+
+// Private to one fixed resources checkpoint. The only roster-dependent input
+// before major biases is whether Kupe takes an ocean slot.
+struct detail::StartCache {
+    struct Entry {
+        std::once_flag ready;
+        RegionPlan plan;
+        Grid majors, resource, quantities;
+        Random map{0};
+    };
+    Entry land, ocean;
+    bool advance(World& w) { return w.advance_impl(this); }
+};
+
+class Regions : private RegionPlan {
+    const World& w;
+    int fertility(int i, const Region* region = nullptr, const Grid* sorted_starts = nullptr) const;
     bool contains(const Region& r,int i) const {
         return w.continent[i] == r.continent && mass[i] == r.mass;
     }
@@ -33,6 +50,8 @@ class Regions {
     Region chop(Region& r, bool tall, unsigned percent) const;
 public:
     Regions(const World& world, unsigned major_count);
+    Regions(const World& world, const RegionPlan& plan) : RegionPlan(plan), w(world) {}
+    const RegionPlan& snapshot() const { return *this; }
     void plan_minors();
     int minor_count() const { return static_cast<int>(minors.size()); }
     std::vector<Ranked> candidates(bool major, int k) const;

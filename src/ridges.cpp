@@ -1,4 +1,4 @@
-#include "civseed/fractal.hpp"
+#include "ridge_work.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -6,9 +6,7 @@
 
 namespace civseed {
 namespace {
-struct Plate {
-    int x, y, bias, direction, strength;
-};
+using detail::Plate;
 
 int distance(int dx, int dy) {
     return std::max({std::abs(dx), std::abs(dy), std::abs(dx + dy)});
@@ -25,7 +23,9 @@ int direction(int dx, int dy) {
     return dy > 0 ? 5 : 3;
 }
 
-std::vector<Plate> place(Random& rng, int nx, int ny, int count) {
+} // namespace
+
+std::vector<Plate> detail::place(Random& rng, int nx, int ny, int count) {
     std::vector<Plate> plates;
     for (int i = 0; i < std::max(3, count); ++i) {
         int y = rng.get(ny, "Ridge Gen 1");
@@ -47,13 +47,12 @@ std::vector<Plate> place(Random& rng, int nx, int ny, int count) {
     }
     return plates;
 }
-} // namespace
 
 void Fractal::build_ridges(Random& rng, RidgeSpec spec) {
     const std::int64_t a = spec.ridge_weight, b = spec.field_weight;
     if (a < 0 || b < 0 || a + b == 0)
         throw std::invalid_argument("invalid ridge weights");
-    const auto plates = place(rng, nx_, ny_, spec.plates);
+    const auto plates = detail::place(rng, nx_, ny_, spec.plates);
     for (int x = 0; x < nx_; ++x) {
         for (int y = 0; y < ny_; ++y) {
             int first = 1 << 30, second = first;

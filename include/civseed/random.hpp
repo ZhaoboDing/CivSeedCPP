@@ -4,6 +4,7 @@
 #include <string_view>
 
 namespace civseed {
+namespace detail { struct BatchItem; }
 
 enum class Stream { map, game };
 
@@ -43,6 +44,7 @@ public:
     void set_stage(std::string_view name) { stage_ = name; }
 
 private:
+    friend struct detail::BatchItem;
     std::uint32_t state_;
     std::uint64_t calls_ = 0;
     Stream stream_;

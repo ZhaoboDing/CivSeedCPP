@@ -315,7 +315,9 @@ void reflect_starts(World& w, int majors) {
 }
 } // namespace
 
-void World::assign_starts() {
+void World::assign_starts() { assign_starts_impl(nullptr); }
+
+void World::assign_starts_impl(detail::StartCache* cache) {
     rng.map.set_stage("major-starts");
     const bool mirror=options_.script==Script::mirror;
     const bool reflected=mirror && options_.start==1;
@@ -333,12 +335,33 @@ void World::assign_starts() {
         land_players.push_back(players.majors[i]);
     }
     const int n = static_cast<int>(ids.size());
-    Regions regions(*this,n);
     Selection selection{*this,{},{}};
-    for (int k = n-1; k >= 0; --k) {
-        int p = selection.select(regions.candidates(true,k),true);
-        if (p >= 0) selection.majors.push_back(p);
-    }
+    auto choose = [&] {
+        Regions regions(*this,n);
+        for (int k=n-1;k>=0;--k) {
+            int p=selection.select(regions.candidates(true,k),true);
+            if (p>=0) selection.majors.push_back(p);
+        }
+        return regions;
+    };
+    auto reuse = [&] {
+        auto& entry=ocean_slot ? cache->ocean : cache->land;
+        std::call_once(entry.ready,[&] {
+            auto initial=choose();
+            entry.plan=initial.snapshot();
+            entry.majors=selection.majors;
+            // Selection can remove bonuses, improve yields and advance RNG.
+            entry.resource=resource;
+            entry.quantities=resource_count;
+            entry.map=rng.map;
+        });
+        selection.majors=entry.majors;
+        resource=entry.resource;
+        resource_count=entry.quantities;
+        rng.map=entry.map;
+        return Regions(*this,entry.plan);
+    };
+    Regions regions=cache ? reuse() : choose();
     rng.map.set_stage("biases");
     auto assignments = reflected ? selection.majors : Biases(*this,land_players,false).assign(selection.majors);
     assignments.resize(n,-1);

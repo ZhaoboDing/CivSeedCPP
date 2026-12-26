@@ -55,3 +55,28 @@ add_test(NAME nondefault_map COMMAND civseed_cli generate 12345 --map continents
          --players 3 --city-states 0 --until plots)
 set_tests_properties(nondefault_map PROPERTIES PASS_REGULAR_EXPRESSION
     "XP2:Continents.lua/MAPSIZE_SMALL.*\"width\":74,\"height\":46")
+
+add_executable(batch_tests batch.cpp)
+target_link_libraries(batch_tests PRIVATE civseed)
+add_test(NAME stage_filters COMMAND batch_tests)
+add_test(NAME cached_starts COMMAND batch_tests --cache)
+add_test(NAME filter_cli COMMAND civseed_cli scan 0 --count 7 --threads 3 --stats --wonder none
+         --min-land 999999 --min-river-tiles 1 --min-resource 42=1)
+set_tests_properties(filter_cli PROPERTIES PASS_REGULAR_EXPRESSION "matched=0 gpu_maps=0 rejected_base=7")
+add_test(NAME invalid_filter COMMAND civseed_cli scan 0 --count 1 --wonder none --min-iron 2)
+set_tests_properties(invalid_filter PROPERTIES WILL_FAIL TRUE)
+option(CIVSEED_TEST_GPU "Run hardware DirectCompute differential tests" OFF)
+if(CIVSEED_TEST_GPU)
+    if(CIVSEED_D3D11 AND NOT CMAKE_CROSSCOMPILING)
+        add_test(NAME terrain_matrix COMMAND batch_tests --terrain)
+        add_test(NAME terrain_scripts COMMAND batch_tests --scripts)
+    endif()
+    add_test(NAME gpu_matrix COMMAND batch_tests ${CMAKE_CURRENT_SOURCE_DIR}/live_profiles.txt)
+endif()
+add_test(NAME invalid_terrain_map COMMAND civseed_cli scan-games 42 --map fractal --count 1 --backend terrain)
+set_tests_properties(invalid_terrain_map PROPERTIES WILL_FAIL TRUE)
+add_test(NAME invalid_terrain_id COMMAND civseed_cli scan 42 --count 1 --min-terrain 17=1)
+set_tests_properties(invalid_terrain_id PROPERTIES WILL_FAIL TRUE)
+add_test(NAME terrain_filter_cli COMMAND civseed_cli scan-games 42 --count 7 --min-terrain 15=99999
+    --min-terrain 15=1 --min-hills 2 --min-mountains 1 --stats)
+set_tests_properties(terrain_filter_cli PROPERTIES PASS_REGULAR_EXPRESSION "rejected_base=7")

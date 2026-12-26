@@ -1,0 +1,391 @@
+#include "civseed/scan.hpp"
+#include <atomic>
+#include <fstream>
+#include <iostream>
+#include <optional>
+#include <map>
+#include <stdexcept>
+
+using namespace civseed;
+namespace {
+void require(bool ok, const std::string& reason) {
+    if (!ok) throw std::runtime_error(reason);
+}
+
+void same(const World& a,const World& b) {
+    auto check=[&](bool ok,const char* label) {
+        if (!ok) throw std::runtime_error(std::string(a.stage())+" "+label);
+    };
+    check(a.stage()==b.stage(),"stage");
+    auto stream=[](const Random& x,const Random& y){return x.calls()==y.calls() && x.state()==y.state();};
+    check(stream(a.rng.map,b.rng.map),"map RNG");
+    check(stream(a.rng.game,b.rng.game),"game RNG");
+    check(a.players==b.players,"players");
+    check(a.W==b.W && a.H==b.H,"dimensions");
+    auto grid=[&](const Grid& x,const Grid& y,const char* label) {
+        check(x.size()==y.size(),label);
+        auto diff=std::mismatch(x.begin(),x.end(),y.begin());
+        if (diff.first!=x.end()) throw std::runtime_error(std::string(a.stage())+" "+label+
+            " at index "+std::to_string(diff.first-x.begin()));
+    };
+    grid(a.plots,b.plots,"plots");
+    grid(a.terrain,b.terrain,"terrain");
+    grid(a.area,b.area,"area");
+    check(a.areas.size()==b.areas.size(),"area count");
+    for (std::size_t i=0;i<a.areas.size();++i) {
+        const auto& l=a.areas[i];
+        const auto& r=b.areas[i];
+        check(l.water==r.water && l.mountains==r.mountains && l.size==r.size &&
+              l.rivers==r.rivers && l.flat_coast==r.flat_coast,"area metadata");
+    }
+    grid(a.continent,b.continent,"continent");
+    grid(a.feature,b.feature,"feature");
+    grid(a.water_size,b.water_size,"water size");
+    grid(a.lowland,b.lowland,"lowland");
+    grid(a.resource,b.resource,"resource");
+    grid(a.resource_count,b.resource_count,"quantity");
+    grid(a.starts,b.starts,"starts");
+    grid(a.improvement,b.improvement,"improvement");
+    for (int d=0;d<3;++d) {
+        grid(a.river[d],b.river[d],"river");
+        grid(a.flow[d],b.flow[d],"flow");
+        grid(a.cliff[d],b.cliff[d],"cliff");
+    }
+}
+
+void matrix(const char* path) {
+    std::ifstream input(path);
+    std::string script,size,hash;
+    unsigned seed;
+    int maps=0, tiles=0, starts=0;
+    while (input>>script>>size>>seed>>hash) {
+        Search q;
+        q.first=seed;
+        q.game_seed=seed-1;
+        q.wonder=-1;
+        q.options.size=parse_size(size);
+        q.options.script=parse_script(script);
+        if (q.options.script==Script::mirror) q.options.start=1;
+        q.backend=Backend::gpu;
+        q.resource_set=ResourceSet::secret_societies;
+        // One live-reference case, then three seeds with random options.
+        for (int variant=0;variant<2;++variant) {
+            if (variant) {
+                q.first+=200000;
+                q.options.temperature=q.options.rainfall=q.options.world_age=4;
+                q.options.resources=q.options.sea_level=4;
+                q.options.apocalypse=true;
+                q.options.start=2;
+                q.resource_set=ResourceSet::standard;
+            }
+            q.count=variant ? 3 : 1;
+            q.batch_size=1; // force both slot reuse and overlapping dispatch for three seeds
+            q.filters.clear();
+            int completed=0;
+            std::optional<World> reference;
+            for (auto stage:World::stages) {
+                q.filters.push_back({std::string(stage),[&](const World& actual) {
+                    auto s=static_cast<std::uint32_t>(q.first+completed);
+                    if (actual.stage()=="plots")
+                        reference=World::generate(s,static_cast<std::uint32_t>(q.game_seed),q.setup,
+                                                  "plots",nullptr,q.resource_set,q.options);
+                    else reference->advance();
+                    try { same(*reference,actual); }
+                    catch (const std::exception& e) {
+                        throw std::runtime_error(script+" "+size+" "+std::to_string(s)+" "+e.what());
+                    }
+                    if (actual.stage()=="goodies") {
+                        ++completed;
+                        ++maps;
+                        tiles+=actual.N;
+                        starts+=int(actual.starts.size());
+                    }
+                    return true;
+                }});
+            }
+            auto stats=scan_seeds(q,[](const Hit&){});
+            require(completed==q.count && stats.gpu_maps==q.count,"incomplete GPU comparison");
+        }
+    }
+    require(input.eof() && maps==416,"incomplete profiles");
+    std::cout<<maps<<" maps, "<<tiles<<" tiles, "<<starts<<" starts, 14 stages, zero differences\n";
+}
+
+// Compare the cached, parallel search with independent rerolls directly from
+// the resource checkpoint. Identify workers' games by both RNG state and draws.
+void cached_starts() {
+    int compared=0;
+    bool with_kupe=false, without_kupe=false;
+    for (auto script:{Script::lakes,Script::archipelago,Script::mirror,Script::terra}) {
+        for (int start:{1,2,3}) {
+            if (script==Script::mirror && start==3) continue;
+            Search q;
+            q.vary_game=true;
+            q.first=100011;
+            q.count=64;
+            q.threads=6;
+            q.wonder=-1;
+            q.options.script=script;
+            q.options.start=start;
+            if (script!=Script::mirror) q.options.size=MapSize::standard;
+            if (start!=2) q.resource_set=ResourceSet::secret_societies;
+            auto base=World::generate(static_cast<std::uint32_t>(q.first),0,q.setup,"resources",
+                                      nullptr,q.resource_set,q.options);
+            using Key=std::pair<std::uint32_t,std::uint64_t>;
+            std::map<Key,int> seeds;
+            for (int game=0;game<q.count;++game) {
+                auto rng=base.rng.game.restarted(game);
+                auto players=resolve_players(rng,q.setup,q.options.size);
+                if (script==Script::archipelago) {
+                    bool kupe=std::any_of(players.majors.begin(),players.majors.end(),
+                                         [](auto p){return p.leader=="LEADER_KUPE";});
+                    with_kupe|=kupe;
+                    without_kupe|=!kupe;
+                }
+                seeds.emplace(Key{rng.state(),rng.calls()},game);
+            }
+            std::atomic<int> checked=0;
+            q.filters.push_back({"starts",[&](const World& actual) {
+                auto ref=base;
+                int game=seeds.at(Key{actual.rng.game.state(),actual.rng.game.calls()});
+                ref.reroll(game,q.setup);
+                ref.run_until("starts");
+                same(ref,actual);
+                ++checked;
+                return true;
+            }});
+            scan_seeds(q,[](const Hit&){});
+            require(checked==q.count,"incomplete start comparisons");
+            compared+=checked;
+        }
+    }
+    require(with_kupe && without_kupe,"expected both Kupe and non-Kupe rosters");
+    std::cout<<compared<<" cached starts match independent rerolls\n";
+}
+
+// Pin every threshold to the exact count, then raise one by one tile.
+// A passing base callback stops the search before expensive later stages.
+void terrain_boundary(Backend backend) {
+    Search q;
+    q.first=100000;
+    q.count=1;
+    q.backend=backend;
+    q.options.script=Script::pangaea;
+    q.filters={{"base",[](const World&){return false;}}};
+    auto w=World::generate(100000,0,q.setup,"base",nullptr,q.resource_set,q.options);
+    for (int i=0;i<w.N;++i) {
+        ++q.min_terrain[w.terrain[i]];
+        q.min_land+=!w.water(i);
+        q.min_hills+=w.is_hill(i);
+        q.min_mountains+=w.is_mountain(i);
+    }
+    auto check=[&](bool pass) {
+        std::atomic<int> visited=0;
+        q.filters[0].accept=[&](const World&){++visited;return false;};
+        auto stats=scan_seeds(q,[](const Hit&){});
+        require(visited==int(pass) && stats.rejected[1]==1 &&
+                stats.gpu_rejected==int(!pass && backend==Backend::terrain),"terrain boundary");
+    };
+    check(true);
+    ++q.min_hills;check(false);--q.min_hills;
+    ++q.min_mountains;check(false);--q.min_mountains;
+    ++q.min_terrain[World::deep];check(false);
+}
+
+void terrain_matrix(bool extended=false) {
+    int maps=0,tiles=0,starts=0;
+    int profiles=0;
+    for (const auto& info:scripts) for (auto size:sizes) {
+        Script script=parse_script(info.name);
+        if ((script>Script::pangaea)!=extended) continue;
+        if (script==Script::mirror && size.name!="tiny") continue;
+        ++profiles;
+        for (int variant=extended ? 1 : 0;variant<(extended ? 2 : 3);++variant) {
+            Search q;
+            q.backend=Backend::terrain;
+            q.options.script=script;
+            q.wonder=-1;
+            q.first=variant ? -23 : 100000;
+            q.game_seed=variant ? -4 : 42;
+            q.options.size=parse_size(size.name);
+            q.resource_set=ResourceSet::secret_societies;
+            q.batch_size=13;
+            q.count=extended ? 25 : 41;
+            if (extended) q.first=-13;
+            if (variant) {
+                q.options.world_age=q.options.temperature=q.options.sea_level=4;
+                q.options.rainfall=q.options.resources=4;
+                q.options.start=1;
+                q.options.apocalypse=true;
+            }
+            if (variant==2) {
+                // At low sea level the third field uses percentile 99, including
+                // cases where its threshold must be capped at 254.
+                q.options.sea_level=1;
+                q.first=931014;
+            }
+            int done=0;
+            std::optional<World> reference;
+            for (auto stage:World::stages) q.filters.push_back({std::string(stage),[&](const World& w){
+                auto seed=static_cast<std::uint32_t>(q.first+done);
+                if (w.stage()=="plots")
+                    reference=World::generate(seed,static_cast<std::uint32_t>(q.game_seed),q.setup,
+                                              "plots",nullptr,q.resource_set,q.options);
+                else reference->advance();
+                try { same(*reference,w); }
+                catch (const std::exception& e) {
+                    throw std::runtime_error(std::string(script_info(script).name)+" "+std::string(size.name)+" seed "+std::to_string(seed)+" "+e.what());
+                }
+                if (w.stage()=="goodies") {
+                    ++maps;
+                    ++done;
+                    tiles+=w.N;
+                    starts+=int(w.starts.size());
+                }
+                return true;
+            }});
+            auto stats=scan_seeds(q,[](const Hit&){});
+            require(done==q.count && stats.terrain_maps==done,"missing resident maps");
+            auto expected_bytes=std::uint64_t(done)*(12+size.width*size.height*(script==Script::mirror ? 2 : 1))
+                                +8*((done+q.batch_size-1)/q.batch_size);
+            require(stats.upload_bytes==64u*done && stats.readback_bytes>=expected_bytes &&
+                    (script!=Script::lakes || stats.readback_bytes==expected_bytes),
+                    "unexpected transfer size");
+        }
+    }
+    require(profiles==(extended ? 85 : 18),"terrain profile coverage");
+    std::cout<<profiles<<" profiles, "<<maps<<" resident maps, "<<tiles<<" tiles, "<<starts<<" starts, 14 stages, zero differences\n";
+    if (extended) return;
+    Search q;
+    q.first=100000;
+    q.count=257;
+    q.threads=8;
+    q.batch_size=64;
+    q.min_land=1995;
+    q.wonder=-1;
+    std::vector<std::int64_t> expected,actual;
+    auto cpu=scan_seeds(q,[&](const Hit& h){expected.push_back(h.seed);});
+    q.backend=Backend::terrain;
+    auto gpu=scan_seeds(q,[&](const Hit& h){actual.push_back(h.seed);});
+    require(cpu.rejected==gpu.rejected && !expected.empty() && expected==actual &&
+            gpu.gpu_rejected>0 && gpu.gpu_rejected==cpu.rejected[1],"compaction order");
+    q.min_land=99999;
+    auto none=scan_seeds(q,[](const Hit&){throw std::runtime_error("false positive");});
+    require(none.gpu_rejected==q.count && none.readback_bytes==12u*q.count+40,"all rejected");
+    q.min_land=0;
+    q.min_terrain[World::coast]=99999;
+    std::atomic<int> seen=0;
+    q.filters={{"plots",[&](const World&){++seen;return true;}}};
+    auto ordered=scan_seeds(q,[](const Hit&){});
+    require(seen==q.count && ordered.gpu_rejected==0 && ordered.rejected[1]==q.count,
+            "earlier predicate bypassed");
+    q.filters.clear();
+    q.batch_size=512;
+    q.count=513;
+    for (auto script:{Script::continents,Script::pangaea}) {
+        q.options.script=script;
+        q.options.world_age=q.options.sea_level=4;
+        q.min_land=730;
+        q.min_hills=130;
+        q.min_mountains=22;
+        q.min_terrain[World::coast]=300;
+        q.min_terrain[World::plains+1]=30;
+        q.backend=Backend::cpu;
+        expected.clear(); actual.clear();
+        auto cpu_stats=scan_seeds(q,[&](const Hit& h){expected.push_back(h.seed);});
+        q.backend=Backend::terrain;
+        auto gpu_stats=scan_seeds(q,[&](const Hit& h){actual.push_back(h.seed);});
+        require(expected==actual && !expected.empty() && cpu_stats.rejected==gpu_stats.rejected &&
+                gpu_stats.gpu_rejected>0 && gpu_stats.gpu_rejected==cpu_stats.rejected[1],
+                "combined terrain filter or result order");
+    }
+}
+
+void filters(Backend backend) {
+    Search q;
+    q.first=100000;
+    q.game_seed=42;
+    q.count=37;
+    q.batch_size=7;
+    q.threads=4;
+    q.backend=backend;
+    q.wonder=-1;
+    std::atomic<int> seen=0;
+    q.filters={{"starts",[&](const World&){++seen; return true;}},
+               {"base",[](const World&){return false;}}};
+    auto stats=scan_seeds(q,[](const Hit&){throw std::runtime_error("unexpected hit");});
+    require(!seen && stats.rejected[1]==37,"early rejection");
+    q.filters={{"goodies",[&](const World&){++seen; return true;}}};
+    auto previous=q.first-1;
+    stats=scan_seeds(q,[&](const Hit& h){require(h.seed==++previous && h.distance==-1,"ordered output");});
+    require(seen==37 && stats.matched==37,"full output");
+    q.wonder=6;
+    q.max_distance=15;
+    q.options.script=Script::continents;
+    q.options.world_age=4;
+    q.count=99;
+    q.filters={{"starts",[](const World& w) {
+        return std::count(w.resource.begin(),w.resource.end(),42)>=2;
+    }}};
+    std::vector<std::int64_t> expected,actual;
+    for (int n=0;n<q.count;++n) {
+        auto seed=q.first+n;
+        auto w=World::generate(static_cast<std::uint32_t>(seed),42,q.setup,"goodies",nullptr,q.resource_set,q.options);
+        if (w.starts[0]<0 || std::count(w.resource.begin(),w.resource.end(),42)<2) continue;
+        for (int i=0;i<w.N;++i) if (w.feature[i]==6 && w.distance(i,w.starts[0])<=15) {
+            expected.push_back(seed);
+            break;
+        }
+    }
+    scan_seeds(q,[&](const Hit& h){actual.push_back(h.seed);});
+    require(!expected.empty() && actual==expected,"custom wonder and resources");
+    q.count=37;
+    q.options={};
+    q.max_distance=65535;
+    q.vary_game=true;
+    q.first=1223;
+    q.wonder=World::paititi;
+    q.filters.clear();
+    int count=0;
+    auto result=scan_seeds(q,[&](const Hit& h){
+        auto ref=World::generate(1223,42+count,q.setup);
+        require(h.game_seed==42+count && h.start==ref.starts[0] && h.human==ref.players.majors[0],"reroll");
+        ++count;
+    });
+    require(count==37 && result.gpu_maps==(backend==Backend::gpu ? 1 : 0),"checkpoint reuse");
+    q.wonder=-1;
+    q.filters={{"plots",[](const World& w){return w.players.majors[0].leader=="impossible";}}};
+    stats=scan_seeds(q,[](const Hit&){});
+    require(stats.rejected[0]==37,"checkpoint predicate");
+    q.filters={{"starts",[](const World&)->bool{throw std::runtime_error("worker failure");}}};
+    try { scan_seeds(q,[](const Hit&){}); }
+    catch (const std::runtime_error& e) {
+        require(std::string_view(e.what())=="worker failure","unexpected exception");
+        return;
+    }
+    throw std::runtime_error("lost exception");
+}
+} // namespace
+
+int main(int argc,char** argv) try {
+    if (argc==2 && std::string_view(argv[1])=="--scripts") {
+        terrain_matrix(true);
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="--terrain") {
+        terrain_matrix();
+        terrain_boundary(Backend::terrain);
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="--cache") {
+        cached_starts();
+        return 0;
+    }
+    if (argc==1) terrain_boundary(Backend::cpu);
+    filters(argc==1 ? Backend::cpu : Backend::gpu);
+    if (argc==2) matrix(argv[1]);
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr<<e.what()<<'\n';
+    return 1;
+}

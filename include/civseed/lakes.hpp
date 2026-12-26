@@ -4,6 +4,7 @@
 #include "profile.hpp"
 
 namespace civseed {
+namespace detail { struct BatchItem; }
 
 // XP2:Lakes.lua. Copy a checkpoint to branch a search.
 // A trace, when supplied, must outlive the state and its copies.
@@ -29,6 +30,7 @@ public:
     std::span<const Fractal> fields() const { return fields_; }
 
 private:
+    friend struct detail::BatchItem;
     Streams rng_;
     MapOptions options_;
     void resolve_options();

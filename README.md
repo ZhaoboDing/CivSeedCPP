@@ -116,16 +116,48 @@ For a second verified example, choose Ambiorix with Dramatic Ages and Zombie Def
 
 For older tests, `--resource-set standard` or `--resource-set ley-lines` is an alternative to `--mode`. The v0.2 fixture uses `--roster fixed --resource-set ley-lines` with Lincoln or Victoria, three preset opponents and six preset city-states. It skips the roster draws.
 
-## Search for Paititi
+## Batch search
+
+Build the current source for these options. The linked v0.7.0 binaries have the earlier CPU scanner.
+
+```powershell
+.\civseed.exe scan 100000 --count 12288 --map lakes --size tiny --threads 16 --backend auto --batch-size 256 --mode secret-societies --stats
+.\civseed.exe scan 100000 --count 1000 --map continents --size standard --wonder none --min-land 1200 --min-river-tiles 80 --min-resource 42=5 --min-resource 43=3 --threads 16 --stats
+```
+
+* The default backend is `cpu`. Native Windows DirectCompute builds support `scan --backend terrain` for all 103 supported script and size combinations. The 17 random map scripts have six sizes each. Mirror requires Tiny with `--start 1` or `--start 2`. The GPU handles fractals, landmass retries, island layers, ridges, climate, shallow-water expansion, mirroring and terrain filters. Only survivors return tile data. The CPU restores area information and continues through resources and starts. See [coverage and timings](benchmarks/TERRAIN.md).
+* `--backend gpu` uses that path for map-seed scans where available. Fixed-map scans and builds with only the ridge shader use the final ridge pass or pair. Use `--backend ridges` to force that implementation. Explicit GPU modes fail on device errors.
+* `--backend auto` tries the GPU with batches of at least 128 maps and at least 8,192 Tiny Lakes seeds, 4,096 Standard or Huge Lakes seeds, or 4,096 Continents or Pangaea seeds at any size. Auto selects the ridge backend for Duel and Tiny Pangaea. On native Windows builds, 13 additional [measured profiles](benchmarks/TERRAIN.md) use the full terrain path at 4,096 seeds and batches of at least 256. These are Tiny Mirror and the other 12 Standard scripts excluding Highlands and Inland Sea. Other searches and game seed rerolls use the CPU. Auto falls back with a diagnostic on device failure. Set `--batch-size` to 1–512 maps, default 256.
+* `--wonder` accepts `paititi` (default), a natural wonder feature ID (6–29 or 36–45), or `none`. With `none`, distance is −1, neighboring horse and iron counts are zero, and wonder-specific thresholds are unavailable.
+* Combine `--min-land` at base terrain, `--min-river-tiles` at rivers and repeatable `--min-resource ID=COUNT` for map-wide resource tile counts after start adjustments. All conditions must pass. Add `--stats` for input, match, GPU map and rejection counts on stderr.
+* [Search::filters](include/civseed/scan.hpp) accepts thread-safe read-only predicates for any of the 14 stages. Call `scan_seeds` to get ordered hits and rejection counts. Rerolls reuse the resource stage or the first earlier predicate stage. See the [API example](benchmarks/BATCH.md) and [asynchronous pipeline tests](benchmarks/PIPELINE.md).
+
+The scanner tests natural wonder eligibility once per tile and retains the original placement order. Fixed-map searches sharing a resource checkpoint cache the major region plan and its post-selection resource and RNG state separately for land and ocean starts. Leader biases and city-state starts still run per game. GPU scans overlap dispatch with CPU work on the adjacent batches. At most two batches of unfinished maps are held in memory. Reduce `--batch-size` on memory-constrained systems.
+
+### GPU terrain filters
+
+These flags require the current source build. The linked v0.7.0 binaries predate the GPU scanner.
+
+```powershell
+.\civseed.exe scan 100000 --count 4096 --map shuffle --size standard --mode secret-societies --min-land 907 --min-hills 181 --min-mountains 22 --min-terrain 4=45 --backend terrain --threads 16 --stats
+.\civseed.exe scan 100000 --count 8192 --map lakes --size tiny --mode secret-societies --min-land 1995 --backend terrain --threads 16 --stats
+.\civseed.exe scan 100000 --count 4096 --map continents --size standard --mode secret-societies --min-land 1587 --min-hills 317 --min-mountains 58 --min-terrain 15=635 --min-terrain 4=86 --backend terrain --threads 16 --stats
+```
+
+All terrain minima apply together at `base`, before volcanoes and wonder placement. The Continents command requires at least 1,587 land tiles, 317 hills, 58 mountains, 635 coast tiles and 86 plains hills. A plains hill contributes to all applicable counts. Repeat `--min-terrain ID=COUNT` for any of the 17 terrain IDs (0–16). Repeating an ID keeps the largest minimum. The same filters work on the CPU, including `scan-games`.
+
+`terrain_maps` counts inputs to the GPU terrain path. `gpu_rejected` counts early rejections. `upload_bytes` and `readback_bytes` measure batch payloads, excluding initialization. If a custom `plots` callback must see all maps before terrain filtering, the host applies the thresholds after that callback.
+
+### Search for Paititi
 
 ```powershell
 .\civseed.exe scan 0 --count 10000 --leader victoria --threads 8 --max-distance 4 --min-horses 1 --min-iron 1 --out hits.csv
 ```
 
-* `scan` varies the map seed and holds the game seed fixed. It discards maps without Paititi immediately after wonder placement. It finishes the remaining maps before counting resources so start bonuses are included.
-* `scan-games` holds the map seed fixed and varies the game seed. It reuses the map and random state after initial resource placement. Each branch draws the players, assigns starts, adjusts resources and places villages independently.
+* `scan` varies the map seed and holds the game seed fixed. It discards maps without Paititi immediately after wonder placement. It counts resources after start bonuses are applied.
+* `scan-games` holds the map seed fixed and varies the game seed. It reuses the map and random state after initial resource placement. Each branch draws the players, assigns starts, and adjusts resources independently.
 
-Both commands only return maps containing **Paititi**. `--max-distance` measures hex steps from player 0 to the nearest wonder tile. `--min-horses` and `--min-iron` count distinct neighboring tiles across the whole wonder. Omit a filter to leave it unrestricted. Results stream in seed order, with 1 to 256 workers and a default of one.
+Both commands default to **Paititi**. `--max-distance` measures hex steps from player 0 to the nearest wonder tile. `--min-horses` and `--min-iron` count distinct neighboring tiles across the whole wonder. Omit a filter to leave it unrestricted. Results stream in seed order, with 1 to 256 workers and a default of one.
 
 On the [quick start](#quick-start) search, adding `--mode secret-societies --min-iron 1` yields game seeds 0, 2, 9 and 12.
 
@@ -189,7 +221,7 @@ endif()
 
 [World](include/civseed/world.hpp) exposes `advance()` for a single stage and `run_until()` for a target stage. Copy a checkpoint before starts and call `reroll()` to change the game seed and roster without advancing the map stream. Each copy owns its grids and random states. Trace pointers are caller-owned, so disable tracing or give each worker its own tracer.
 
-The `PlayerSetup` overload of `World::generate` accepts a trace pointer, `ResourceSet` and `MapOptions` after the stage. Use `ResourceSet::secret_societies` for Ley Lines and `MapOptions::apocalypse` for Apocalypse. The [search API](include/civseed/scan.hpp) uses `Search::resource_set` and `Search::options`. Workers run on the CPU. SIMD and GPU backends are not implemented.
+The `PlayerSetup` overload of `World::generate` accepts a trace pointer, `ResourceSet` and `MapOptions` after the stage. Use `ResourceSet::secret_societies` for Ley Lines and `MapOptions::apocalypse` for Apocalypse. The [search API](include/civseed/scan.hpp) uses `Search::resource_set` and `Search::options`. Use `Search::min_land`, `min_hills`, `min_mountains` and `min_terrain[id]` to filter base terrain on the selected backend.
 
 ## Build from source
 
@@ -201,6 +233,8 @@ cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Rel
 cmake --build build
 ctest --test-dir build --output-on-failure
 ```
+
+Add `-DCIVSEED_D3D11=OFF` at configure time for a CPU-only build. For native Windows hardware comparisons, use `-DCIVSEED_D3D11=ON -DCIVSEED_TEST_GPU=ON`.
 
 For Visual Studio 2022 with the C++ workload, use a separate build directory.
 

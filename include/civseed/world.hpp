@@ -8,6 +8,7 @@
 #include <memory>
 
 namespace civseed {
+namespace detail { struct RidgeWork; struct BatchItem; struct StartCache; }
 
 using Grid = std::vector<int>;
 enum class ResourceSet { standard, secret_societies, ley_lines = secret_societies };
@@ -145,14 +146,20 @@ public:
         return generate(map_seed,game_seed,PlayerSetup::legacy(leader),until,trace,resources);
     }
 private:
-    World(const LakesPrefix& prefix, Roster resolved, ResourceSet resources);
-    World(std::uint32_t seed, std::uint32_t game, const PlayerSetup&, Trace*, ResourceSet, MapOptions);
+    friend struct detail::BatchItem;
+    friend struct detail::StartCache;
+    bool advance_impl(detail::StartCache*);
+    void assign_starts_impl(detail::StartCache*);
+    World(const LakesPrefix& prefix, Roster resolved, ResourceSet resources, bool defer_plots=false);
+    World(std::uint32_t seed, std::uint32_t game, const PlayerSetup&, Trace*, ResourceSet, MapOptions,
+          detail::RidgeWork* deferred = nullptr);
+    World(Streams, const PlayerSetup&, ResourceSet, MapOptions);
     void shift_plots();
     void overlay(const Fractal&, int pct, int west=0, int width=0, bool carve=false, int exclusion=0);
     void relief(const Fractal&, const Fractal&, double age, int extra, bool islands, int ratio);
-    void tectonics(double age, int extra, int ratio, int blend=10, int weight=5, int multiplier=2, bool islands=false);
     void center_rift();
-    void generate_plots();
+    void generate_plots(detail::RidgeWork&);
+    void finish_plots(const detail::RidgeWork&);
     ResourceSet resource_set_;
     MapOptions options_;
     int temperature_, age_, oasis_percent_ = 1;

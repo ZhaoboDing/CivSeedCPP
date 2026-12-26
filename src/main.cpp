@@ -226,7 +226,10 @@ int main(int argc, char** argv) try {
                      "    secret-societies,apocalypse,zombies,dramatic-ages,heroes\n"
                      "Legacy spelling: --resource-set standard|ley-lines\n"
                      "Final maps: [--detail basic|mapdump] (basic by default)\n"
-                     "Both scans emit CSV for Paititi. scan-games varies the game seed on one map.\n"
+                     "Scan options: --backend cpu|gpu|auto|terrain|ridges --batch-size 1..512 --stats\n"
+                     "    --wonder paititi|ID|none --min-land N --min-hills N --min-mountains N\n"
+                     "    --min-terrain ID=N --min-river-tiles N --min-resource ID=N\n"
+                     "Scans emit CSV (default Paititi). scan-games varies the game seed on one map.\n"
                      "Sizes: duel tiny (default) small standard large huge\n"
                      "XP2 defaults: --world-age 1 --temperature 2 --sea-level 2\n"
                      "    --rainfall 2 --resources 3 --start 3 (1..3, 4=random except start)\n"
@@ -255,35 +258,83 @@ int main(int argc, char** argv) try {
     std::int64_t game_seed = 0;
     PlayerSetup setup;
     bool human_given = false;
-    bool diagnostics = false;
+    bool diagnostics = false, show_stats = false;
     bool mode_given = false;
     std::string_view mode = "standard";
     bool start_given = false;
     const char *output = nullptr, *trace_path = nullptr;
-    for (int i = 3; i < argc; i += 2) {
-        if (i+1 == argc) throw std::invalid_argument("missing option value");
-        std::string_view opt(argv[i]);
-        if (opt == "--size") query.options.size = parse_size(argv[i+1]);
-        else if ((generate || scan) && opt == "--map") query.options.script = parse_script(argv[i+1]);
-        else if ((full || scan || players) && opt == "--players") setup.majors = nonnegative(argv[i+1]);
-        else if ((full || scan || players) && opt == "--city-states") setup.minors = nonnegative(argv[i+1]);
-        else if (opt == "--out") output = argv[i+1];
-        else if (opt == "--trace" && !scan) trace_path = argv[i+1];
-        else if (opt == "--threads" && scan) query.threads = nonnegative(argv[i+1]);
-        else if (opt == "--count" && (scan || players)) query.count = nonnegative(argv[i+1]);
-        else if (opt == "--max-distance" && scan) query.max_distance = nonnegative(argv[i+1]);
-        else if (opt == "--min-horses" && scan) query.min_horses = nonnegative(argv[i+1]);
-        else if (opt == "--min-iron" && scan) query.min_iron = nonnegative(argv[i+1]);
-        else if (opt == "--game-seed" && !players) game_seed = seed_value(argv[i+1]);
-        else if (opt == "--until" && full) until = argv[i+1];
-        else if ((full || scan) && opt == "--world-age") query.options.world_age = nonnegative(argv[i+1]);
-        else if ((full || scan) && opt == "--temperature") query.options.temperature = nonnegative(argv[i+1]);
-        else if ((full || scan) && opt == "--sea-level") query.options.sea_level = nonnegative(argv[i+1]);
-        else if ((full || scan) && opt == "--rainfall") query.options.rainfall = nonnegative(argv[i+1]);
-        else if ((full || scan) && opt == "--resources") query.options.resources = nonnegative(argv[i+1]);
-        else if ((full || scan) && opt == "--start") { start_given=true; query.options.start = nonnegative(argv[i+1]); }
+    for (int i=3; i<argc;) {
+        std::string_view opt(argv[i++]);
+        if (scan && opt=="--stats") {
+            show_stats=true;
+            continue;
+        }
+        if (i == argc) throw std::invalid_argument("missing option value");
+        const char* arg_value = argv[i++];
+        if (opt == "--size") query.options.size = parse_size(arg_value);
+        else if ((generate || scan) && opt == "--map") query.options.script = parse_script(arg_value);
+        else if ((full || scan || players) && opt == "--players") setup.majors = nonnegative(arg_value);
+        else if ((full || scan || players) && opt == "--city-states") setup.minors = nonnegative(arg_value);
+        else if (opt == "--out") output = arg_value;
+        else if (opt == "--trace" && !scan) trace_path = arg_value;
+        else if (opt == "--backend" && scan) {
+            std::string_view key(arg_value);
+            if (key=="gpu") query.backend=Backend::gpu;
+            else if (key=="cpu") query.backend=Backend::cpu;
+            else if (key=="auto") query.backend=Backend::automatic;
+            else if (key=="terrain") query.backend=Backend::terrain;
+            else if (key=="ridges") query.backend=Backend::ridges;
+            else throw std::invalid_argument("expected cpu, gpu, auto, terrain or ridges");
+        }
+        else if (opt == "--batch-size" && scan) query.batch_size=nonnegative(arg_value);
+        else if (opt == "--wonder" && scan) {
+            std::string_view key(arg_value);
+            query.wonder=key=="none" ? -1 : key=="paititi" ? World::paititi : nonnegative(key);
+        }
+        else if (opt == "--min-land" && scan) query.min_land=std::max(query.min_land,nonnegative(arg_value));
+        else if (opt == "--min-hills" && scan) query.min_hills=std::max(query.min_hills,nonnegative(arg_value));
+        else if (opt == "--min-mountains" && scan) query.min_mountains=std::max(query.min_mountains,nonnegative(arg_value));
+        else if (opt == "--min-terrain" && scan) {
+            std::string_view arg(arg_value);
+            auto sep=arg.find('=');
+            if (sep==arg.npos) throw std::invalid_argument("expected terrain ID=COUNT");
+            int id=nonnegative(arg.substr(0,sep));
+            if (id>World::deep) throw std::invalid_argument("invalid terrain ID");
+            query.min_terrain[id]=std::max(query.min_terrain[id],nonnegative(arg.substr(sep+1)));
+        }
+        else if (opt == "--min-river-tiles" && scan) {
+            int n=nonnegative(arg_value);
+            query.filters.push_back({"rivers",[n](const World& w) {
+                int count=0;
+                for (int j=0;j<w.N && count<n;++j) count+=w.on_river(j);
+                return count>=n;
+            }});
+        }
+        else if (opt == "--min-resource" && scan) {
+            std::string_view arg(arg_value);
+            auto sep=arg.find('=');
+            if (sep==arg.npos) throw std::invalid_argument("expected resource ID=COUNT");
+            int id=nonnegative(arg.substr(0,sep)), n=nonnegative(arg.substr(sep+1));
+            if (id>World::ley_line) throw std::invalid_argument("invalid resource ID");
+            query.filters.push_back({"starts",[id,n](const World& w) {
+                return std::count(w.resource.begin(),w.resource.end(),id)>=n;
+            }});
+        }
+        else if (opt == "--threads" && scan) query.threads = nonnegative(arg_value);
+        else if (opt == "--count" && (scan || players)) query.count = nonnegative(arg_value);
+        else if (opt == "--max-distance" && scan) query.max_distance = nonnegative(arg_value);
+        else if (opt == "--min-horses" && scan) query.min_horses = nonnegative(arg_value);
+        else if (opt == "--min-iron" && scan) query.min_iron = nonnegative(arg_value);
+        else if (opt == "--game-seed" && !players) game_seed = seed_value(arg_value);
+        else if (opt == "--until" && full) until = arg_value;
+        else if ((full || scan) && opt == "--world-age") query.options.world_age = nonnegative(arg_value);
+        else if ((full || scan) && opt == "--temperature") query.options.temperature = nonnegative(arg_value);
+        else if ((full || scan) && opt == "--sea-level") query.options.sea_level = nonnegative(arg_value);
+        else if ((full || scan) && opt == "--rainfall") query.options.rainfall = nonnegative(arg_value);
+        else if ((full || scan) && opt == "--resources") query.options.resources = nonnegative(arg_value);
+        else if ((full || scan) && opt == "--start") { start_given=true; query.options.start = nonnegative(arg_value); }
         else if (opt == "--detail" && full) {
-            std::string_view value(argv[i+1]);
+            std::string_view value(arg_value);
             if (value != "basic" && value != "mapdump")
                 throw std::invalid_argument("expected basic or mapdump detail");
             diagnostics = value == "mapdump";
@@ -291,7 +342,7 @@ int main(int argc, char** argv) try {
         else if ((opt == "--mode" || opt == "--resource-set") && (full || scan)) {
             if (mode_given) throw std::invalid_argument("specify only one map mode");
             mode_given = true;
-            std::string_view value(argv[i+1]);
+            std::string_view value(arg_value);
             if (opt == "--resource-set") {
                 if (value == "ley-lines") value = "secret-societies";
                 else if (value != "standard") throw std::invalid_argument("unknown resource set");
@@ -316,11 +367,11 @@ int main(int argc, char** argv) try {
             }
         }
         else if (opt == "--leader" && (full || scan || players)) {
-            setup.human = argv[i+1];
+            setup.human = arg_value;
             human_given = true;
         }
         else if (opt == "--roster" && (full || scan || players)) {
-            std::string_view value(argv[i+1]);
+            std::string_view value(arg_value);
             if (value != "random" && value != "fixed")
                 throw std::invalid_argument("expected random or fixed roster");
             setup.fixed = value == "fixed";
@@ -363,13 +414,23 @@ int main(int argc, char** argv) try {
             return 0;
         }
         write("map_seed,game_seed,leader,start,x,y,distance,horses,iron\n");
-        scan_paititi(query,[&](const Hit& hit) {
+        auto stats=scan_seeds(query,[&](const Hit& hit) {
             std::ostringstream row;
             row << hit.seed << ',' << hit.game_seed << ',' << leader_name(hit.human) << ','
                 << hit.start << ',' << hit.start%profile(query.options.size).width << ',' << hit.start/profile(query.options.size).width << ','
                 << hit.distance << ',' << hit.horses << ',' << hit.iron << '\n';
             write(row.view());
         });
+        if (!stats.fallback.empty()) std::cerr << "GPU fallback to CPU: " << stats.fallback << '\n';
+        if (show_stats) {
+            std::cerr << "inputs=" << query.count << " matched=" << stats.matched << " gpu_maps=" << stats.gpu_maps;
+            if (stats.terrain_maps) std::cerr << " terrain_maps=" << stats.terrain_maps
+                << " gpu_rejected=" << stats.gpu_rejected << " upload_bytes=" << stats.upload_bytes
+                << " readback_bytes=" << stats.readback_bytes;
+            for (std::size_t i=0;i<stats.rejected.size();++i)
+                if (stats.rejected[i]) std::cerr << " rejected_" << World::stages[i] << '=' << stats.rejected[i];
+            std::cerr << '\n';
+        }
         if (output) file.close();
         return 0;
     }

@@ -1,4 +1,5 @@
 #include "civseed/world.hpp"
+#include "climate.hpp"
 #include <stdexcept>
 #include <optional>
 #include "civseed/order.hpp"
@@ -29,7 +30,9 @@ void World::run_until(std::string_view target) {
     while (stage() != target) advance();
 }
 
-bool World::advance() {
+bool World::advance() { return advance_impl(nullptr); }
+
+bool World::advance_impl(detail::StartCache* cache) {
     bool mirror = options_.script==Script::mirror;
     switch (step_) {
     case 0: generate_base(); break;
@@ -43,7 +46,7 @@ bool World::advance() {
     case 8: if (!mirror) add_fissures(); break;
     case 9: if (options_.script!=Script::inlandsea) mark_lowlands(); break;
     case 10: add_resources(); break;
-    case 11: assign_starts(); break;
+    case 11: assign_starts_impl(cache); break;
     case 12: add_goodies(); break;
     default: return false;
     }
@@ -91,9 +94,10 @@ void World::reroll(std::uint32_t game_seed, const PlayerSetup& setup) {
     rng.game = game;
 }
 
-World::World(const LakesPrefix& prefix, Roster resolved, ResourceSet resources)
+World::World(const LakesPrefix& prefix, Roster resolved, ResourceSet resources, bool defer_plots)
     : HexGrid(prefix.options().size), rng(prefix.rng()), players(std::move(resolved)), resource_set_(resources), options_(prefix.options()),
       temperature_(prefix.temperature()), age_(prefix.age()) {
+    if (defer_plots) return;
     if (prefix.completed() != LakesPrefix::stages.size())
         throw std::invalid_argument("complete the Lakes prefix before classifying plots");
     starts.assign(players.majors.size()+players.minors.size(),-1);
@@ -120,13 +124,9 @@ void World::generate_base() {
     bool terra = options_.script==Script::terra;
     std::optional<Fractal> variation;
     if (!tilted) variation.emplace(rng.map,climate);
-    const bool hot = temperature_ == 1, cool = temperature_ == 3;
     int dry_min = dry.height_from_percent(tilted ? 75 : 75+16*(temperature_-2));
     int plain_min = plain.height_from_percent((temperature_ == 2 || tilted ? 50 : 44)-(primordial ? 6 : 0));
-    const double snow_line = .8+(primordial ? .05 : 0)+(hot ? .05 : 0);
-    const double tundra_line = .65+(primordial ? .1 : 0)+(hot ? .1 : cool ? -.1*1.5 : 0);
-    const double desert_line = hot ? .5+.1 : cool ? .5-.1 : .5;
-    const double grass_line = .1-(primordial ? .05 : 0)-(temperature_==2 ? 0 : .05);
+    const detail::ClimateLines climate_lines(temperature_,primordial);
     columns([&](int i) {
         int x=i%W, y=i/W;
         int radial = tilted ? std::abs(distance(i,cell(W/2,H/2))+rng.map.get(3,"Distance Roll")-2-H/2) : 0;
@@ -137,10 +137,10 @@ void World::generate_base() {
         double lat = tilted ? radial*180.0/H : std::abs(H/2-y)/(H/2.0)+(128-variation->get_height(x,y))/1275.0;
         if (!tilted) lat=std::clamp(lat,0.,1.);
         int base = grass;
-        if (lat >= (tilted ? 65 : snow_line)) base = snow;
-        else if (lat >= (tilted ? 50 : tundra_line)) base = tundra;
-        else if (lat >= (tilted ? 10 : .2) && lat < (tilted ? 40 : desert_line) && dry.get_height(x,y) >= dry_min) base = desert;
-        else if (lat >= (tilted ? 9 : grass_line) && plain.get_height(x,y) >= plain_min) base = plains;
+        if (lat >= (tilted ? 65 : climate_lines.snow)) base = snow;
+        else if (lat >= (tilted ? 50 : climate_lines.tundra)) base = tundra;
+        else if (lat >= (tilted ? 10 : .2) && lat < (tilted ? 40 : climate_lines.desert) && dry.get_height(x,y) >= dry_min) base = desert;
+        else if (lat >= (tilted ? 9 : climate_lines.grass) && plain.get_height(x,y) >= plain_min) base = plains;
         if ((terra || options_.script==Script::pangaea || options_.script==Script::mirror) && plots[i]==mountain &&
             any(i,[&](int j){ return plots[j]==ocean; })) plots[i] = hills;
         terrain[i] = base + (plots[i] == mountain ? 2 : plots[i] == hills ? 1 : 0);

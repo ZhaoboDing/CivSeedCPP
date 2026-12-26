@@ -55,7 +55,7 @@ bool World::fresh(int i) const {
     return on_river(i) || source(i) || any(i,source);
 }
 
-int Regions::fertility(int i, const Region* r, bool exclude) const {
+int Regions::fertility(int i, const Region* r, const Grid* sorted_starts) const {
     int penalty = 0;
     if (r) {
         int x = i%w.W, y = i/w.W;
@@ -66,11 +66,9 @@ int Regions::fertility(int i, const Region* r, bool exclude) const {
         if (mx == r->east || my == r->north) return 0;
         penalty = std::abs((x-mx)*10/(r->east-mx)) + std::abs((y-my)*10/(r->north-my));
     }
-    if (exclude) {
-        Grid sorted = w.starts;
-        std::sort(sorted.begin(),sorted.end());
+    if (sorted_starts) {
         int radius = 6;
-        for (int p : sorted) if (p >= 0) {
+        for (int p : *sorted_starts) if (p >= 0) {
             radius /= 2;
             penalty = std::max(penalty,25*std::clamp(radius+3-w.distance(i,p),0,4));
         }
@@ -95,6 +93,7 @@ int World::plot_fertility(int i) const {
 }
 
 Regions::Regions(const World& world, unsigned major_count) : w(world) {
+    mass=w.grid();
     // Landmasses are cached before the wonders change any terrain.
     Grid queue;
     for (int i = 0; i < w.N; ++i) if (mass[i] < 0) {
@@ -197,12 +196,14 @@ void Regions::divide(std::vector<Region>& parts, unsigned n) const {
 }
 
 void Regions::plan_minors() {
+    Grid sorted = w.starts;
+    std::sort(sorted.begin(),sorted.end());
     minors.insert(minors.end(),majors.begin(),majors.end());
     for (Region& r : minors) {
         r.divisions = r.fertility = 0;
         for (int y = r.south; y <= r.north; ++y) for (int x = r.west; x <= r.east; ++x) {
             int i = y*w.W+x;
-            if (contains(r,i)) r.fertility += fertility(i,nullptr,true);
+            if (contains(r,i)) r.fertility += fertility(i,nullptr,&sorted);
         }
     }
     divide(minors,static_cast<unsigned>(w.players.minors.size()));

@@ -1,0 +1,7 @@
+backend,round,seconds,seeds_per_s,sha256,stats
+cpu,1,2.939091600012034,1393.627881479852,475c66d037348a1bab88f9d034f2edf2893c86ec7f7a5d29f8e6757fdc15ef01,inputs=4096 matched=103 gpu_maps=0 rejected_base=1499 rejected_rivers=890 rejected_wonders=1424 rejected_starts=180
+auto,1,2.9030251998919994,1410.941937449383,475c66d037348a1bab88f9d034f2edf2893c86ec7f7a5d29f8e6757fdc15ef01,inputs=4096 matched=103 gpu_maps=4096 rejected_base=1499 rejected_rivers=890 rejected_wonders=1424 rejected_starts=180
+auto,2,2.8592110000317916,1432.5630392281146,475c66d037348a1bab88f9d034f2edf2893c86ec7f7a5d29f8e6757fdc15ef01,inputs=4096 matched=103 gpu_maps=4096 rejected_base=1499 rejected_rivers=890 rejected_wonders=1424 rejected_starts=180
+cpu,2,2.9309739999007434,1397.4876611456498,475c66d037348a1bab88f9d034f2edf2893c86ec7f7a5d29f8e6757fdc15ef01,inputs=4096 matched=103 gpu_maps=0 rejected_base=1499 rejected_rivers=890 rejected_wonders=1424 rejected_starts=180
+cpu,3,2.936447700019926,1394.8826672350424,475c66d037348a1bab88f9d034f2edf2893c86ec7f7a5d29f8e6757fdc15ef01,inputs=4096 matched=103 gpu_maps=0 rejected_base=1499 rejected_rivers=890 rejected_wonders=1424 rejected_starts=180
+auto,3,2.815423300024122,1454.8433977813945,475c66d037348a1bab88f9d034f2edf2893c86ec7f7a5d29f8e6757fdc15ef01,inputs=4096 matched=103 gpu_maps=4096 rejected_base=1499 rejected_rivers=890 rejected_wonders=1424 rejected_starts=180

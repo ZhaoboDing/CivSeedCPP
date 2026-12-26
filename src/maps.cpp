@@ -1,4 +1,6 @@
 #include "civseed/world.hpp"
+#include "ridge_work.hpp"
+#include "land_options.hpp"
 #include <cmath>
 #include <optional>
 
@@ -103,16 +105,6 @@ void World::relief(const Fractal& h, const Fractal& m, double age, int extra, bo
     }
 }
 
-void World::tectonics(double age, int extra, int ratio, int blend, int weight, int multiplier, bool islands) {
-    rng.map.set_stage("tectonics");
-    Fractal h(rng.map,{W,H,3,fractal_flags()});
-    Fractal m(rng.map,{W,H,3,fractal_flags()});
-    RidgeSpec ridges{int(9*multiplier*(age<3 ? .75 : age>3 ? 1.5 : 1.)),fractal_flags(),blend,weight};
-    h.build_ridges(rng.map,ridges);
-    m.build_ridges(rng.map,ridges);
-    relief(h,m,age,extra,islands,ratio);
-}
-
 // Walk from one pole to the other, then translate the two banks in opposite
 // directions. The first diagonal step overwrites the starting row's limits.
 void World::center_rift() {
@@ -166,20 +158,66 @@ void World::center_rift() {
     }
 }
 
-World::World(std::uint32_t seed, std::uint32_t game, const PlayerSetup& setup, Trace* trace,
-             ResourceSet resources, MapOptions options)
-    : HexGrid(options.size, script_info(options.script).wraps), rng(seed,game,trace), players(resolve_players(rng.game,setup,options.size)),
-      resource_set_(resources), options_(options), temperature_(options.temperature), age_(5) {
+World::World(Streams streams,const PlayerSetup& setup,ResourceSet resources,MapOptions options)
+    : HexGrid(options.size,script_info(options.script).wraps),rng(streams),
+      players(resolve_players(rng.game,setup,options.size)),
+      resource_set_(resources),options_(options),temperature_(options.temperature),age_(5) {
     starts.assign(players.majors.size()+players.minors.size(),-1);
     plots.assign(N+1,-1);
     rng.map.set_stage("options");
-    if (options.script!=Script::shuffle && temperature_==4) temperature_ = 1+rng.map.get(3,"Random Temperature- Lua");
-    generate_plots();
-    if (options.script==Script::shuffle) temperature_ = 1+rng.map.get(3,"Random Temperature- Lua");
+    if (options.script!=Script::shuffle) temperature_=detail::temperature(rng.map,temperature_);
+}
+
+World::World(std::uint32_t seed, std::uint32_t game, const PlayerSetup& setup, Trace* trace,
+             ResourceSet resources, MapOptions options, detail::RidgeWork* deferred)
+    : World(Streams(seed,game,trace),setup,resources,options) {
+    if (deferred) {
+        generate_plots(*deferred);
+        return;
+    }
+    detail::RidgeWork work;
+    generate_plots(work);
+    work.h->build_ridges(rng.map,work.spec);
+    if (!work.highlands()) work.m->build_ridges(rng.map,work.spec);
+    finish_plots(work);
+}
+
+void World::finish_plots(const detail::RidgeWork& work) {
+    if (work.highlands()) {
+        const auto& passes = *work.h;
+        const auto& relief = *work.m;
+        const auto& lakes_field = *work.lakes;
+        const int threshold = work.threshold;
+        int wet = lakes_field.height_from_percent(85);
+        int high = relief.height_from_percent(75), mid = relief.height_from_percent(43);
+        for (int i=0;i<N;++i) {
+            int x=i%W,y=i/W,h=relief.get_height(x,y);
+            plots[i+1] = lakes_field.get_height(x,y)>=wet ? ocean :
+                         h>=high && passes.get_height(x,y)<threshold ? mountain : h>=mid ? hills : land;
+        }
+    } else {
+        relief(*work.h,*work.m,work.age,work.extra,work.islands,work.ratio);
+        // Pangaea and Mirror consume the direction even when no plot shifts.
+        if (options_.script==Script::pangaea || options_.script==Script::mirror)
+            rng.map.get(2,"Pangaea shift");
+    }
+    if (options_.script==Script::shuffle) temperature_ = 1+rng.map.get(3,"Random Temperature- Lua");
     plots.resize(N);
 }
 
-void World::generate_plots() {
+void World::generate_plots(detail::RidgeWork& work) {
+    auto tectonics = [&](double age, int extra, int ratio, int blend=10,
+                         int weight=5, int multiplier=2, bool islands=false) {
+        rng.map.set_stage("tectonics");
+        FieldSpec field{W,H,3,fractal_flags()};
+        work.h.emplace(rng.map,field);
+        work.m.emplace(rng.map,field);
+        work.spec = {int(9*multiplier*(age<3 ? .75 : age>3 ? 1.5 : 1.)),fractal_flags(),blend,weight};
+        work.age=age;
+        work.extra=extra;
+        work.ratio=ratio;
+        work.islands=islands;
+    };
     using enum Script;
     Script id = options_.script;
     auto& random = rng.map;
@@ -192,10 +230,10 @@ void World::generate_plots() {
     auto age_choice = [&] {
         int a = mixed ? 4 : options_.world_age;
         if (a==4) return arch || plates ? 1+random.get(3,"Random World Age - Lua")
-                                        : 2+random.get(4,"Random World Age - Lua");
+                                        : detail::standard_age(random,a);
         if (arch || plates || id==terra) return 4-a;
         if (id==primordial) return 9-2*a;
-        return a==1 ? 5 : a==2 ? 3 : 2;
+        return detail::standard_age(random,a);
     };
     int age = id==highlands || id==wetlands ? 5 : age_choice();
     age_ = mixed ? 3 : age;
@@ -203,8 +241,7 @@ void World::generate_plots() {
         temperature_ = 1+random.get(3,"Random Temperature- Lua");
     int level = mixed ? 4 : options_.sea_level;
     auto sea = [&](int lo,int mid,int hi) {
-        return level==4 ? lo+1+random.get(hi-lo,"Random Sea Level - Lua")
-                        : level==1 ? lo : level==2 ? mid : hi;
+        return detail::sea_level(random,level,lo,mid,hi);
     };
     auto layer = [&](int grain, int pct, int exp=7, int west=0, int width=0, bool carve=false) {
         random.set_stage("islands");
@@ -224,18 +261,12 @@ void World::generate_plots() {
     };
     if (id==highlands || id==inlandsea) recalculate();
     if (id==highlands) {
-        Fractal relief(random,{W,H,5,0,6,5});
-        Fractal lakes_field(random,{W,H,3,0,6,5});
-        Fractal passes(random,{W,H,5,0,6,5});
-        int threshold = passes.height_from_percent(85);
-        passes.build_ridges(random,{4,0,1,2});
-        int wet = lakes_field.height_from_percent(85);
-        int high = relief.height_from_percent(75), mid = relief.height_from_percent(43);
-        for (int i=0;i<N;++i) {
-            int x=i%W,y=i/W,h=relief.get_height(x,y);
-            plots[i+1] = lakes_field.get_height(x,y)>=wet ? ocean :
-                         h>=high && passes.get_height(x,y)<threshold ? mountain : h>=mid ? hills : land;
-        }
+        FieldSpec field_spec{W,H,5,0,6,5};
+        work.m.emplace(random,field_spec);
+        work.lakes.emplace(random,FieldSpec{W,H,3,0,6,5});
+        work.h.emplace(random,field_spec);
+        work.threshold = work.h->height_from_percent(85);
+        work.spec = {4,0,1,2};
         return;
     }
     if (id==inlandsea) {
@@ -304,7 +335,7 @@ void World::generate_plots() {
         return;
     }
     bool single = id==pangaea || id==mirror, small = id==small_continents, tilted = id==tilted_axis;
-    int water = id==seven_seas ? 56 : single ? sea(53,58,63) : small ? sea(64,69,74) : sea(57,62,66);
+    int water = id==seven_seas ? 56 : small ? sea(64,69,74) : detail::land_water(random,level,single);
     int mod = level==4 ? (small ? sea(-5,0,4) : 0) : 4*(level-2);
     if (id==wetlands) age = age_choice();
     for (int attempt=0;;++attempt) {
@@ -346,10 +377,6 @@ void World::generate_plots() {
     }
     if (single) {
         tectonics(age,4,0,10,1);
-        // Both Pangaea and Mirror compare GetArea() (an area object) with
-        // GetID() (a number). No plot passes that test, even with open rows.
-        // The direction draw still advances the stream before climate generation.
-        random.get(2,"Pangaea shift");
         return;
     }
     if (id==seven_seas || small) {
