@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CivSeedCPP VERSION 0.7.0 LANGUAGES CXX)
+project(CivSeedCPP VERSION 0.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 if(MSVC)

@@ -4,19 +4,21 @@
 
 Generate a first-turn **Civilization VI: Gathering Storm** map from a map seed and a game seed, or search for starts next to Paititi. Choose a leader, player and city-state counts, and modes including Secret Societies. The standalone C++20 CLI and static library produce JSON maps with resources, coastal lowlands and starting plots, or CSV search results. They run without a game installation, game DLLs, Lua, Python or a database.
 
-| v0.7.0 | Coverage |
+| v0.8.0 | Coverage |
 | --- | --- |
 | Generation and search | **18 scripts, 103 map and size combinations**, including Tiny-only Mirror |
-| Batch search | Scan map seeds in parallel, reject maps at the wonder stage and reuse the resource stage across game seeds |
+| Batch search | CPU or DirectCompute terrain scans, staged filters and map reuse across game seeds |
 | [Validation](VALIDATION.en.md) | 104 first-turn game captures passed across all 103 profiles. Another 130 offline Python comparisons passed. |
 
 The original Python project, **[bingyang1132/civ6-seed-scout](https://github.com/bingyang1132/civ6-seed-scout)**, provided the reference for player selection, the map generation pipeline and the MapDump tools used for tile-by-tile comparisons. Thank you to bingyang1132 for making that work available under MIT.
 
 ## Maps and sizes
 
-[Windows x64 ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/CivSeedCPP-0.7.0-win64.zip) · [civseed.exe](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/civseed.exe) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/SHA256SUMS.txt)
+[GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-gpu.exe) · [CPU-only EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-gpu.zip) · [CPU-only ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/SHA256SUMS.txt) · [Release notes](RELEASE_NOTES.md)
 
-Extract the Windows x64 ZIP and open PowerShell in the folder containing `civseed.exe`. Run `.\civseed.exe --version` to confirm `CivSeedCPP 0.7.0`. The commands `generate`, `scan` and `scan-games` share map options and default to `--map lakes --size tiny`.
+On Windows x64, run either standalone EXE or extract one ZIP. GPU acceleration requires Direct3D 11 feature level 11_0. The CPU-only build has no Direct3D dependency. Both ZIPs contain `civseed.exe`. If you download a standalone EXE, substitute `civseed-gpu.exe` or `civseed-cpu.exe` in the examples.
+
+Extract the Windows x64 ZIP and open PowerShell in the folder containing `civseed.exe`. Run `.\civseed.exe --version` to confirm `CivSeedCPP 0.8.0`. The commands `generate`, `scan` and `scan-games` share map options and default to `--map lakes --size tiny`.
 
 ```powershell
 .\civseed.exe generate 12345 --game-seed 12344 --map continents --size standard --mode secret-societies --out continents.json
@@ -43,9 +45,9 @@ With Secret Societies, random leaders and default player counts, all 27 fields m
 
 ## Quick start
 
-[Windows x64 ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/CivSeedCPP-0.7.0-win64.zip) · [civseed.exe](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/civseed.exe) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/SHA256SUMS.txt) · [Build from source](#build-from-source)
+[GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-gpu.exe) · [CPU-only EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-gpu.zip) · [CPU-only ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/SHA256SUMS.txt) · [Build from source](#build-from-source)
 
-Extract the v0.7.0 ZIP and open PowerShell in the directory containing `civseed.exe`. Try a short search on map 1223. This checks game seeds 0 through 13 for a Victoria start adjacent to Paititi, with at least two horse tiles next to the wonder.
+Extract the v0.8.0 ZIP and open PowerShell in the directory containing `civseed.exe`. Try a short search on map 1223. This checks game seeds 0 through 13 for a Victoria start adjacent to Paititi, with at least two horse tiles next to the wonder.
 
 ```powershell
 .\civseed.exe scan-games 1223 --game-seed 0 --count 14 --leader victoria --threads 4 --max-distance 1 --min-horses 2
@@ -118,7 +120,7 @@ For older tests, `--resource-set standard` or `--resource-set ley-lines` is an a
 
 ## Batch search
 
-Build the current source for these options. The linked v0.7.0 binaries have the earlier CPU scanner.
+Both builds default to CPU. The GPU build supports automatic selection with `--backend auto`.
 
 ```powershell
 .\civseed.exe scan 100000 --count 12288 --map lakes --size tiny --threads 16 --backend auto --batch-size 256 --mode secret-societies --stats
@@ -136,7 +138,7 @@ The scanner tests natural wonder eligibility once per tile and retains the origi
 
 ### GPU terrain filters
 
-These flags require the current source build. The linked v0.7.0 binaries predate the GPU scanner.
+These commands use the GPU build. For the CPU-only build, replace `--backend terrain` with `--backend cpu`.
 
 ```powershell
 .\civseed.exe scan 100000 --count 4096 --map shuffle --size standard --mode secret-societies --min-land 907 --min-hills 181 --min-mountains 22 --min-terrain 4=45 --backend terrain --threads 16 --stats

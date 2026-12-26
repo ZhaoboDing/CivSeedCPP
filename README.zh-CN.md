@@ -4,19 +4,21 @@
 
 用地图种子和游戏种子生成《文明 VI》风云变幻的首回合地图，或批量寻找出生在帕依提提旁的种子。独立 C++20 命令行工具和静态库支持自定义领袖、玩家人数、城邦数和秘密结社模式，输出包含资源、沿海低地和出生点的 JSON 地图或 CSV 筛选结果。运行时无需游戏、Python、Lua、游戏 DLL 或数据库。
 
-| v0.7.0 | 覆盖范围 |
+| v0.8.0 | 覆盖范围 |
 | --- | --- |
 | 地图生成与筛选 | **18 种地图脚本，103 种地图和尺寸组合**，含仅限极小的镜像地图 |
-| 批量搜索 | 多线程枚举地图种子，按自然奇观提前淘汰，固定地图时复用资源阶段的状态 |
+| 批量搜索 | CPU 多线程或 DirectCompute 地形生成、分阶段筛选和固定地图状态复用 |
 | [验证记录](VALIDATION.md) | 104 局实机首回合逐格对照通过，覆盖全部 103 种组合。另有 130 份 Python 离线对照通过 |
 
 **原始 Python 项目**为 [bingyang1132/civ6-seed-scout](https://github.com/bingyang1132/civ6-seed-scout)。感谢 bingyang1132 提供玩家抽取、地图生成流程和 MapDump 采集工具，为独立 C++ 实现和逐格验证提供了参考。
 
 ## 地图与尺寸
 
-[Windows x64 ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/CivSeedCPP-0.7.0-win64.zip) · [civseed.exe](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/civseed.exe) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/SHA256SUMS.txt)
+[GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-gpu.exe) · [纯 CPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-gpu.zip) · [纯 CPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/SHA256SUMS.txt) · [中英文更新说明](RELEASE_NOTES.md)
 
-下载 Windows x64 压缩包，解压后在 `civseed.exe` 所在目录打开 PowerShell。使用 `.\civseed.exe --version` 可确认版本为 `CivSeedCPP 0.7.0`。 `generate`、`scan` 和 `scan-games` 共用地图参数，默认 `--map lakes --size tiny`。
+Windows x64 用户可以直接运行独立 EXE。GPU 版需要支持 Direct3D 11 功能级别 11_0 的显卡才能启用硬件加速。纯 CPU 版无需 Direct3D。两个 ZIP 内的程序都叫 `civseed.exe`，直接下载 EXE 时，请将下文的程序名替换为 `civseed-gpu.exe` 或 `civseed-cpu.exe`。
+
+下载 Windows x64 压缩包，解压后在 `civseed.exe` 所在目录打开 PowerShell。使用 `.\civseed.exe --version` 可确认版本为 `CivSeedCPP 0.8.0`。 `generate`、`scan` 和 `scan-games` 共用地图参数，默认 `--map lakes --size tiny`。
 
 ```powershell
 .\civseed.exe generate 12345 --game-seed 12344 --map continents --size standard --mode secret-societies --out continents.json
@@ -43,9 +45,9 @@
 
 ## 快速开始
 
-[Windows x64 ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/CivSeedCPP-0.7.0-win64.zip) · [civseed.exe](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/civseed.exe) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.7.0/SHA256SUMS.txt) · [从源码构建](#从源码构建和离线验收)
+[GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-gpu.exe) · [纯 CPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-gpu.zip) · [纯 CPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/SHA256SUMS.txt) · [从源码构建](#从源码构建和离线验收)
 
-解压 v0.7.0 的 Windows 包，在含 `civseed.exe` 的目录打开 PowerShell。下面的命令固定地图种子 1223，枚举游戏种子 0 到 13，寻找维多利亚出生点与帕依提提相邻、奇观旁至少有两格马的开局。
+解压 v0.8.0 的 Windows 包，在含 `civseed.exe` 的目录打开 PowerShell。下面的命令固定地图种子 1223，枚举游戏种子 0 到 13，寻找维多利亚出生点与帕依提提相邻、奇观旁至少有两格马的开局。
 
 ```powershell
 .\civseed.exe scan-games 1223 --game-seed 0 --count 14 --leader victoria --threads 4 --max-distance 1 --min-horses 2
@@ -131,7 +133,7 @@ $map.starts[0] -join ','
 
 ## 批量筛选
 
-以下新增参数需要从当前源码构建。上面的 v0.7.0 下载包仍使用旧版 CPU 筛选器。
+两个版本默认使用 CPU。GPU 版可通过 `--backend auto` 自动选择后端。
 
 ```powershell
 .\civseed.exe scan 100000 --count 12288 --map lakes --size tiny --threads 16 --backend auto --batch-size 256 --mode secret-societies --stats
@@ -149,7 +151,7 @@ $map.starts[0] -join ','
 
 ### GPU 地形组合筛选
 
-请使用当前源码编译的程序。上方链接的 v0.7.0 发布版还没有 GPU 筛选功能。
+以下示例使用 GPU 版，纯 CPU 版可将 `--backend terrain` 改为 `--backend cpu`。
 
 ```powershell
 .\civseed.exe scan 100000 --count 4096 --map shuffle --size standard --mode secret-societies --min-land 907 --min-hills 181 --min-mountains 22 --min-terrain 4=45 --backend terrain --threads 16 --stats
