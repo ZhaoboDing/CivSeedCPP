@@ -1,4 +1,5 @@
 #include "civseed/scan.hpp"
+#include "../src/batch.hpp"
 #include <atomic>
 #include <fstream>
 #include <iostream>
@@ -18,16 +19,20 @@ void same(const World& a,const World& b) {
     };
     check(a.stage()==b.stage(),"stage");
     auto stream=[](const Random& x,const Random& y){return x.calls()==y.calls() && x.state()==y.state();};
-    check(stream(a.rng.map,b.rng.map),"map RNG");
+    if (!stream(a.rng.map,b.rng.map)) throw std::runtime_error(std::string(a.stage())+
+        " map RNG calls "+std::to_string(a.rng.map.calls())+" vs "+std::to_string(b.rng.map.calls()));
     check(stream(a.rng.game,b.rng.game),"game RNG");
+    check(a.vegetation_land==b.vegetation_land,"vegetation land");
     check(a.players==b.players,"players");
     check(a.W==b.W && a.H==b.H,"dimensions");
     auto grid=[&](const Grid& x,const Grid& y,const char* label) {
         check(x.size()==y.size(),label);
         auto diff=std::mismatch(x.begin(),x.end(),y.begin());
         if (diff.first!=x.end()) throw std::runtime_error(std::string(a.stage())+" "+label+
-            " at index "+std::to_string(diff.first-x.begin()));
+            " at index "+std::to_string(diff.first-x.begin())+" expected "+std::to_string(*diff.first)+
+            " actual "+std::to_string(*diff.second));
     };
+    check(a.channels==b.channels,"river channels");
     grid(a.plots,b.plots,"plots");
     grid(a.terrain,b.terrain,"terrain");
     grid(a.area,b.area,"area");
@@ -192,17 +197,17 @@ void terrain_boundary(Backend backend) {
     ++q.min_terrain[World::deep];check(false);
 }
 
-void terrain_matrix(bool extended=false) {
+void terrain_matrix(bool extended=false,int post=0) {
     int maps=0,tiles=0,starts=0;
     int profiles=0;
     for (const auto& info:scripts) for (auto size:sizes) {
         Script script=parse_script(info.name);
-        if ((script>Script::pangaea)!=extended) continue;
+        if (!post && (script>Script::pangaea)!=extended) continue;
         if (script==Script::mirror && size.name!="tiny") continue;
         ++profiles;
         for (int variant=extended ? 1 : 0;variant<(extended ? 2 : 3);++variant) {
             Search q;
-            q.backend=Backend::terrain;
+            q.backend=post==3 ? Backend::device : post==2 ? Backend::resident : post ? Backend::pipeline : Backend::terrain;
             q.options.script=script;
             q.wonder=-1;
             q.first=variant ? -23 : 100000;
@@ -212,6 +217,11 @@ void terrain_matrix(bool extended=false) {
             q.batch_size=13;
             q.count=extended ? 25 : 41;
             if (extended) q.first=-13;
+            if (post) {
+                // Force two overlapping ranges and an unsplit tail.
+                q.count=35;
+                q.batch_size=32;
+            }
             if (variant) {
                 q.options.world_age=q.options.temperature=q.options.sea_level=4;
                 q.options.rainfall=q.options.resources=4;
@@ -225,9 +235,12 @@ void terrain_matrix(bool extended=false) {
                 q.first=931014;
             }
             int done=0;
-            std::optional<World> reference;
-            for (auto stage:World::stages) q.filters.push_back({std::string(stage),[&](const World& w){
-                auto seed=static_cast<std::uint32_t>(q.first+done);
+            // A single worker visits seeds in order within each stage. Post
+            // dispatch can suspend multiple maps at the same checkpoint.
+            std::vector<std::optional<World>> references(q.count);
+            for (auto stage:World::stages) q.filters.push_back({std::string(stage),[&,seen=0](const World& w) mutable {
+                auto seed=static_cast<std::uint32_t>(q.first+seen);
+                auto& reference=references.at(seen++);
                 if (w.stage()=="plots")
                     reference=World::generate(seed,static_cast<std::uint32_t>(q.game_seed),q.setup,
                                               "plots",nullptr,q.resource_set,q.options);
@@ -246,14 +259,22 @@ void terrain_matrix(bool extended=false) {
             }});
             auto stats=scan_seeds(q,[](const Hit&){});
             require(done==q.count && stats.terrain_maps==done,"missing resident maps");
-            auto expected_bytes=std::uint64_t(done)*(12+size.width*size.height*(script==Script::mirror ? 2 : 1))
+            if (post) require(stats.river_maps==done && stats.candidate_maps==(q.gpu_candidates() ? done : 0) &&
+                              stats.fallback.empty(),"missing GPU post stages");
+            if (post>=2) {
+                int fused=done;
+                require(stats.feature_maps==fused && stats.placement_maps==fused,"missing resident stages");
+                require(stats.post_upload==(q.whole() ? 0ull : 4ull*done*((size.width*size.height+7)/8+2)),
+                        "unexpected intermediate upload");
+            }
+            auto expected_bytes=std::uint64_t(done)*(12+(q.whole() ? 0 : size.width*size.height*(script==Script::mirror ? 2 : 1)))
                                 +8*((done+q.batch_size-1)/q.batch_size);
             require(stats.upload_bytes==64u*done && stats.readback_bytes>=expected_bytes &&
                     (script!=Script::lakes || stats.readback_bytes==expected_bytes),
                     "unexpected transfer size");
         }
     }
-    require(profiles==(extended ? 85 : 18),"terrain profile coverage");
+    require(profiles==(post ? 103 : extended ? 85 : 18),"terrain profile coverage");
     std::cout<<profiles<<" profiles, "<<maps<<" resident maps, "<<tiles<<" tiles, "<<starts<<" starts, 14 stages, zero differences\n";
     if (extended) return;
     Search q;
@@ -298,6 +319,370 @@ void terrain_matrix(bool extended=false) {
         require(expected==actual && !expected.empty() && cpu_stats.rejected==gpu_stats.rejected &&
                 gpu_stats.gpu_rejected>0 && gpu_stats.gpu_rejected==cpu_stats.rejected[1],
                 "combined terrain filter or result order");
+    }
+}
+
+// Compare even the candidates never picked by the placement RNG.
+void candidate_rows() {
+    int maps=0,tiles=0;
+    constexpr int count=5;
+    for (const auto& info:scripts) for (auto size:sizes) {
+        Search q;
+        q.backend=Backend::pipeline;
+        q.game_seed=42;
+        q.options.script=parse_script(info.name);
+        if (q.options.script==Script::mirror) continue;
+        q.options.size=parse_size(size.name);
+        q.options.temperature=q.options.world_age=q.options.sea_level=q.options.rainfall=4;
+        q.wonder=-1;
+        auto device=detail::create_terrain(count,q,false);
+        // Feed the compact edits to real resident payloads. The slot
+        // order is determined on the GPU and can differ from seed order.
+        std::array<detail::TerrainSeed,count> seeds;
+        for (int i=0;i<count;++i) seeds[i]=detail::BatchItem::terrain_seed(q,700023+i,0);
+        device->submit(seeds);
+        std::vector<World> worlds;
+        for (int i=0;i<count;++i)
+            worlds.push_back(World::generate(700023+i,42,q.setup,"volcanoes",nullptr,q.resource_set,q.options));
+        detail::TerrainResults data;
+        device->collect(data);
+        require(data.meta[1]==count,"missing resident terrain");
+        detail::PostResults rows;
+        int n=size.width*size.height;
+        for (bool river:{true,false}) {
+            int stride=river ? (n+7)/8+2 : n/4+1;
+            std::vector<std::uint32_t> input(count*stride);
+            for (int i=0;i<count;++i) {
+                if (!river) worlds[i].run_until("cliffs");
+                int slot=int(data.meta[2+3*i])-1;
+                detail::BatchItem::pack_post(worlds[i],river,input.data()+i*stride,slot*(n/4));
+            }
+            device->post(river,count,input,rows);
+        }
+        for (int i=0;i<count;++i) {
+            auto& w=worlds[i];
+            auto key=std::string(info.name)+" "+std::string(size.name)+" "+std::to_string(700023+i);
+            require(!rows.rejected(i) && !rows.row(i).empty(),key+" missing row");
+            Grid a,b;
+            auto cpu=detail::wonder_candidates(w,{},a);
+            auto gpu=detail::wonder_candidates(w,rows.row(i),b);
+            require(a==b,key+" ice");
+            for (unsigned k=0;k<cpu.size();++k)
+                require(cpu[k]==gpu[k],key+" candidate list "+std::to_string(k));
+            ++maps;
+            tiles+=w.N;
+        }
+    }
+    require(maps==count*102,"candidate coverage");
+    std::cout<<maps<<" candidate maps, "<<tiles<<" tiles, 34 rules, zero differences\n";
+}
+
+// Exercise full queues, duplicate boundary seeds, unwrapped poles, isolated
+// islands and the two volcano passes with a full batch and a short tail.
+void geology_matrix() {
+    int maps=0,tiles=0;
+    for (auto script:{Script::lakes,Script::continents,Script::archipelago,Script::inlandsea,
+                     Script::primordial,Script::pangaea}) for (int variant=0;variant<3;++variant) {
+        Search q;
+        q.first=variant==0 ? 100000 : variant==1 ? 0xfffffeffll : 18340510;
+        q.count=257;
+        q.batch_size=256;
+        q.threads=1;
+        q.backend=Backend::device;
+        q.wonder=-1;
+        q.options.script=script;
+        q.options.size=variant==0 ? MapSize::standard : MapSize::huge;
+        q.options.apocalypse=variant==1;
+        q.options.world_age=variant==0 ? 1 : variant==1 ? 4 : 3;
+        q.options.sea_level=variant==0 ? 2 : variant==1 ? 1 : 3;
+        q.resource_set=ResourceSet::secret_societies;
+        int checked=0;
+        std::optional<World> cpu;
+        auto compare=[&](const World& w) {
+            auto seed=std::uint32_t(q.first+checked);
+            if (w.stage()=="continents")
+                cpu=World::generate(seed,std::uint32_t(q.game_seed),q.setup,"continents",nullptr,q.resource_set,q.options);
+            else cpu->advance();
+            try {same(*cpu,w);}
+            catch (const std::exception& e) {
+                throw std::runtime_error(std::string(script_info(script).name)+" variant "+std::to_string(variant)+
+                                         " seed "+std::to_string(seed)+" "+e.what());
+            }
+            if (w.stage()=="continents") return true;
+            ++checked;
+            tiles+=w.N;
+            return false;
+        };
+        q.filters={{"continents",compare},{"volcanoes",compare}};
+        auto stats=scan_seeds(q,[](const Hit&){throw std::runtime_error("geology stop missed");});
+        require(checked==q.count && stats.rejected[3]==checked && stats.placement_maps==checked &&
+                !stats.post_upload && stats.fallback.empty(),"incomplete GPU geology matrix");
+        maps+=checked;
+    }
+    std::cout<<maps<<" geology maps, "<<tiles<<" tiles, both stages and RNG match\n";
+}
+
+// Lose the second batch before or after submission. Only uncommitted seeds
+// should be replayed, and user predicates should execute exactly once.
+template<bool OnSubmit>
+struct LostDevice final : detail::TerrainDevice {
+    std::unique_ptr<detail::TerrainDevice> inner;
+    int batches=0;
+    explicit LostDevice(std::unique_ptr<detail::TerrainDevice> d) : inner(std::move(d)) {}
+    void submit(std::span<const detail::TerrainSeed> seeds) override {
+        if (++batches==2 && OnSubmit) throw std::runtime_error("test submit loss");
+        inner->submit(seeds);
+    }
+    void collect(detail::TerrainResults& out) override {
+        if (batches==2) throw std::runtime_error("test collect loss");
+        inner->collect(out);
+    }
+    void submit_post(bool,int,std::span<const std::uint32_t>) override {
+        throw std::runtime_error("unexpected intermediate dispatch");
+    }
+    void collect_post(detail::PostResults&) override {throw std::runtime_error("unexpected intermediate read");}
+    static std::unique_ptr<detail::TerrainDevice> create(int capacity,const Search& q,bool filter) {
+        require(q.whole() || q.backend==Backend::terrain,"unexpected recovery backend");
+        return std::make_unique<LostDevice>(detail::create_terrain(capacity,q,filter));
+    }
+};
+
+void auto_policy() {
+    Search q;
+    q.backend=Backend::automatic;
+    q.options.script=Script::pangaea;
+    q.options.size=MapSize::duel;
+    q.threads=16;
+    auto expect=[&](Backend b){require(detail::auto_backend(q)==b,"unexpected automatic backend");};
+    q.count=4095;
+    expect(Backend::cpu);
+    q.count=4096;
+    q.batch_size=127;
+    expect(Backend::cpu);
+    q.batch_size=128;
+    expect(Backend::ridges);
+    q.batch_size=256;
+    expect(Backend::device);
+    q.vary_game=true;
+    expect(Backend::cpu);
+    q.vary_game=false;
+    q.options.script=Script::tilted_axis;
+    expect(Backend::terrain);
+    q.threads=4;
+    expect(Backend::device);
+    q.threads=16;
+    q.min_river_tiles=1;
+    expect(Backend::device);
+    q.min_river_tiles=0;
+    q.options.size=MapSize::standard;
+    expect(Backend::device);
+    q.options.script=Script::highlands;
+    q.options.size=MapSize::tiny;
+    expect(Backend::cpu);
+    q.count=8192;
+    expect(Backend::device);
+    q.options.size=MapSize::duel;
+    expect(Backend::cpu);
+    q.count=32768;
+    expect(Backend::device);
+}
+
+void auto_recovery(bool terrain) {
+    Search q;
+    q.options.script=terrain ? Script::tilted_axis : Script::lakes;
+    q.options.size=MapSize::tiny;
+    q.count=4099;
+    q.first=100000;
+    q.batch_size=256;
+    q.threads=terrain ? 16 : 12;
+    std::atomic<int> visited=0;
+    if (!terrain) {
+        q.min_river_tiles=100;
+        q.filters={{"volcanoes",[&](const World&){++visited;return true;}}};
+    }
+    using Rows=std::vector<std::pair<std::int64_t,int>>;
+    Rows reference,actual;
+    auto cpu=scan_seeds(q,[&](const Hit& h){reference.emplace_back(h.seed,h.start);});
+    require(visited==(terrain ? 0 : q.count) && !reference.empty(),"weak recovery sample");
+    q.backend=Backend::automatic;
+    auto fail=[](int,const Search&,bool)->std::unique_ptr<detail::TerrainDevice> {
+        throw std::runtime_error("test setup failure");
+    };
+    for (auto factory:{+fail,&detail::create_terrain,&LostDevice<true>::create,&LostDevice<false>::create}) {
+        visited=0;
+        actual.clear();
+        auto stats=detail::scan_with_factory(q,[&](const Hit& h){actual.emplace_back(h.seed,h.start);},factory);
+        int maps=factory==+fail ? 0 : factory==&detail::create_terrain ? q.count : q.batch_size;
+        require(actual==reference && cpu.rejected==stats.rejected && visited==(terrain ? 0 : q.count),
+                "automatic fallback reordered, dropped or replayed seeds");
+        require(stats.device_maps==(terrain ? 0 : maps) && stats.terrain_maps==maps && stats.gpu_maps==maps && !stats.post_upload &&
+                stats.fallback.empty()==(maps==q.count),"incorrect device accounting");
+    }
+    q.backend=terrain ? Backend::terrain : Backend::device;
+    try {detail::scan_with_factory(q,[](const Hit&){},LostDevice<true>::create);}
+    catch (const std::runtime_error& e) {
+        require(std::string_view(e.what())=="test submit loss","wrong explicit device error");
+        return;
+    }
+    throw std::runtime_error("explicit device loss was hidden");
+}
+
+// Long-form hardware check. Worker scheduling is deliberately unconstrained.
+// Identify a map at its first checkpoint by advancing each possible seed by
+// the reported number of draws. Check uniqueness and final output order too.
+void device_sweep(int first,int count) {
+    require(first>=0 && count>0 && count<=1024,"invalid sweep range");
+    int profiles=0,maps=0;
+    std::int64_t tiles=0,starts=0;
+    for (const auto& info:scripts) for (const auto& size:sizes) {
+        Search q;
+        q.options.script=parse_script(info.name);
+        if (q.options.script==Script::mirror && size.name!="tiny") continue;
+        q.options.size=parse_size(size.name);
+        q.backend=Backend::device;
+        q.first=first;
+        q.game_seed=-175123;
+        q.count=count;
+        q.batch_size=256;
+        q.threads=16;
+        q.wonder=-1;
+        q.options.temperature=q.options.world_age=q.options.sea_level=4;
+        q.options.rainfall=q.options.resources=4;
+        q.options.start=1;
+        q.options.apocalypse=true;
+        q.resource_set=ResourceSet::secret_societies;
+        std::vector<std::atomic<int>> seen(count);
+        std::vector<int> expected(count,-1);
+        std::atomic<int> finished=0,positions=0;
+        auto compare=[&](const World& w) {
+            thread_local std::optional<World> reference;
+            thread_local int index=-1;
+            if (w.stage()=="plots") {
+                for (index=0;index<count;++index) {
+                    Random probe(std::uint32_t(q.first+index));
+                    detail::BatchItem::skip(probe,std::uint32_t(w.rng.map.calls()));
+                    if (probe.state()==w.rng.map.state()) break;
+                }
+                require(index<count && ++seen[index]==1,"missing or duplicate GPU plot stream");
+                reference=World::generate(std::uint32_t(q.first+index),std::uint32_t(q.game_seed),
+                                          q.setup,"plots",nullptr,q.resource_set,q.options);
+            } else {
+                require(reference && reference->advance(),"lost CPU checkpoint");
+            }
+            try {same(*reference,w);}
+            catch (const std::exception& e) {
+                throw std::runtime_error(std::string(info.name)+" "+std::string(size.name)+" seed "+
+                                         std::to_string(q.first+index)+" "+e.what());
+            }
+            if (w.stage()=="goodies") {
+                expected[index]=reference->starts[0];
+                positions+=int(w.starts.size());
+                ++finished;
+                reference.reset();
+            }
+            return true;
+        };
+        for (auto stage:World::stages) q.filters.push_back({std::string(stage),compare});
+        int emitted=0;
+        auto result=scan_seeds(q,[&](const Hit& h) {
+            require(h.seed==q.first+emitted && h.start==expected[emitted],"sweep hit order or start");
+            ++emitted;
+        });
+        require(finished==count && emitted==count && result.device_maps==count &&
+                result.placement_maps==count && !result.post_upload && result.fallback.empty(),
+                "incomplete hardware sweep");
+        ++profiles;
+        maps+=count;
+        tiles+=std::int64_t(count)*size.width*size.height;
+        starts+=positions;
+        if (profiles%12==0) std::cout<<profiles<<" profiles completed"<<std::endl;
+    }
+    require(profiles==103,"sweep profile coverage");
+    std::cout<<profiles<<" profiles, "<<maps<<" maps, "<<tiles<<" tiles, "<<starts
+             <<" starts, 14 stages, zero differences\n";
+}
+
+void post_filters() {
+    Search q;
+    q.first=100000;
+    q.options.script=Script::continents;
+    q.options.size=MapSize::standard;
+    q.resource_set=ResourceSet::secret_societies;
+    q.count=129;
+    q.batch_size=32;
+    q.threads=8;
+    q.wonder=20;
+    q.min_river_tiles=430;
+    std::vector<std::pair<std::int64_t,int>> expected;
+    auto cpu=scan_seeds(q,[&](const Hit& h){expected.emplace_back(h.seed,h.distance);});
+    require(!expected.empty() && cpu.rejected[4] && cpu.rejected[8],"weak post filter sample");
+    for (auto backend:{Backend::rivers,Backend::candidates,Backend::pipeline,Backend::resident,Backend::device}) {
+        q.backend=backend;
+        std::vector<std::pair<std::int64_t,int>> actual;
+        auto gpu=scan_seeds(q,[&](const Hit& h){actual.emplace_back(h.seed,h.distance);});
+        require(actual==expected && gpu.rejected==cpu.rejected,"post filter order");
+        int tiles=profile(q.options.size).width*profile(q.options.size).height;
+        auto bytes=q.whole() ? 0ull : 4ull*(gpu.river_maps*((tiles+7)/8+2)+
+            gpu.candidate_maps*(q.fused() ? 0 : q.gpu_rivers() ? tiles/4+1 : tiles/2));
+        require(gpu.post_upload==bytes,"unexpected post upload");
+        if (q.fused()) require(gpu.placement_rejected>0 &&
+            gpu.placement_rejected+gpu.candidate_rejected==cpu.rejected[8] &&
+            gpu.feature_maps==gpu.candidate_maps &&
+            gpu.placement_maps==gpu.feature_maps-gpu.candidate_rejected,"resident survivor counts");
+        require(gpu.river_rejected==(q.gpu_rivers() ? cpu.rejected[4] : 0),"river rejection count");
+        require(q.gpu_candidates() ? gpu.candidate_rejected>0 &&
+                gpu.candidate_maps==q.count-cpu.rejected[4] : !gpu.candidate_maps,"candidate rejection count");
+    }
+    std::atomic<int> seen=0;
+    q.filters={{"wonders",[&](const World&){++seen;return true;}}};
+    auto observed=scan_seeds(q,[](const Hit&){});
+    require(seen==q.count-cpu.rejected[4] && !observed.candidate_rejected && !observed.placement_rejected &&
+            observed.rejected==cpu.rejected,"wonder observer bypassed");
+    for (auto stage:{"rivers","lakes","features","cliffs"}) {
+        seen=0;
+        q.filters={{stage,[&](const World&){++seen;return true;}}};
+        auto earlier=scan_seeds(q,[](const Hit&){});
+        require(seen==q.count-cpu.rejected[4] && earlier.rejected==cpu.rejected &&
+                !earlier.candidate_rejected && !earlier.placement_rejected,"earlier observer bypassed");
+    }
+    for (auto stage:{"plots","base","continents","volcanoes"}) {
+        seen=0;
+        q.filters={{stage,[&](const World&){++seen;return true;}}};
+        auto before=scan_seeds(q,[](const Hit&){});
+        require(seen==q.count && before.rejected==cpu.rejected && !before.post_upload &&
+                !before.river_rejected && !before.candidate_rejected && !before.placement_rejected,
+                "device pre-river observer bypassed");
+    }
+    q.filters.clear();
+    q.min_land=99999;
+    auto empty=scan_seeds(q,[](const Hit&){throw std::runtime_error("unexpected terrain survivor");});
+    require(empty.gpu_rejected==q.count && !empty.river_maps && !empty.post_upload,"empty device batch");
+    q.min_land=0;
+    q.min_river_tiles=99999;
+    auto none=scan_seeds(q,[](const Hit&){throw std::runtime_error("unexpected river survivor");});
+    require(none.river_rejected==q.count && !none.candidate_maps,"empty post batch");
+    // Empty half, nonconsecutive slots in the other half, then a short tail.
+    q.threads=1;
+    q.min_river_tiles=0;
+    q.min_land=900;
+    q.wonder=-1;
+    for (bool odd:{false,true}) {
+        q.backend=Backend::cpu;
+        auto run=[&](std::vector<std::int64_t>& hits) {
+            q.filters={{"volcanoes",[&,i=0](const World&) mutable {
+                int k=i++;
+                return (k/16%2==int(odd)) && k%3!=1;
+            }}};
+            return scan_seeds(q,[&](const Hit& h){hits.push_back(h.seed);});
+        };
+        std::vector<std::int64_t> ref,hits;
+        auto baseline=run(ref);
+        for (auto backend:{Backend::resident,Backend::device}) {
+            q.backend=backend;
+            hits.clear();
+            auto compact=run(hits);
+            require(!ref.empty() && ref==hits && baseline.rejected==compact.rejected,"empty half or slot reuse");
+        }
     }
 }
 
@@ -354,6 +739,10 @@ void filters(Backend backend) {
     });
     require(count==37 && result.gpu_maps==(backend==Backend::gpu ? 1 : 0),"checkpoint reuse");
     q.wonder=-1;
+    q.min_river_tiles=99999;
+    stats=scan_seeds(q,[](const Hit&){throw std::runtime_error("checkpoint river survivor");});
+    require(stats.rejected[4]==q.count,"checkpoint river filter");
+    q.min_river_tiles=0;
     q.filters={{"plots",[](const World& w){return w.players.majors[0].leader=="impossible";}}};
     stats=scan_seeds(q,[](const Hit&){});
     require(stats.rejected[0]==37,"checkpoint predicate");
@@ -368,6 +757,37 @@ void filters(Backend backend) {
 } // namespace
 
 int main(int argc,char** argv) try {
+    if (argc==2 && std::string_view(argv[1])=="--candidates") {
+        candidate_rows();
+        return 0;
+    }
+    if (argc==4 && std::string_view(argv[1])=="--device-sweep") {
+        device_sweep(std::stoi(argv[2]),std::stoi(argv[3]));
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="--recovery") {
+        auto_policy();
+        auto_recovery(false);
+        auto_recovery(true);
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="--geology") {
+        geology_matrix();
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="--device") {
+        terrain_matrix(true,3);
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="--resident") {
+        terrain_matrix(true,2);
+        return 0;
+    }
+    if (argc==2 && std::string_view(argv[1])=="--pipeline") {
+        post_filters();
+        terrain_matrix(true,true);
+        return 0;
+    }
     if (argc==2 && std::string_view(argv[1])=="--scripts") {
         terrain_matrix(true);
         return 0;

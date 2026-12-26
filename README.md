@@ -4,27 +4,30 @@
 
 Generate a first-turn **Civilization VI: Gathering Storm** map from a map seed and a game seed, or search for starts next to Paititi. Choose a leader, player and city-state counts, and modes including Secret Societies. The standalone C++20 CLI and static library produce JSON maps with resources, coastal lowlands and starting plots, or CSV search results. They run without a game installation, game DLLs, Lua, Python or a database.
 
-| v0.8.0 | Coverage |
+| v0.9.0 | Coverage |
 | --- | --- |
 | Generation and search | **18 scripts, 103 map and size combinations**, including Tiny-only Mirror |
-| Batch search | CPU or DirectCompute terrain scans, staged filters and map reuse across game seeds |
+| Batch search | Multi-threaded CPU or DirectCompute through natural wonder placement, staged filters and map reuse across game seeds |
+| [GPU benchmarks](benchmarks/MATRIX.md) | `scan --backend auto` selected a backend for all 103 profiles. A separate 26,471-map comparison matched the CPU through 14 stages. |
 | [Validation](VALIDATION.en.md) | 104 first-turn game captures passed across all 103 profiles. Another 130 offline Python comparisons passed. |
 
 The original Python project, **[bingyang1132/civ6-seed-scout](https://github.com/bingyang1132/civ6-seed-scout)**, provided the reference for player selection, the map generation pipeline and the MapDump tools used for tile-by-tile comparisons. Thank you to bingyang1132 for making that work available under MIT.
 
-## Maps and sizes
+## Windows x64 downloads
 
-[GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-gpu.exe) · [CPU-only EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-gpu.zip) · [CPU-only ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/SHA256SUMS.txt) · [Release notes](RELEASE_NOTES.md)
+[GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/civseed-gpu.exe) · [CPU-only EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/CivSeedCPP-0.9.0-win64-gpu.zip) · [CPU-only ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/CivSeedCPP-0.9.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/SHA256SUMS.txt) · [Release notes](RELEASE_NOTES.md)
 
 On Windows x64, run either standalone EXE or extract one ZIP. GPU acceleration requires Direct3D 11 feature level 11_0. The CPU-only build has no Direct3D dependency. Both ZIPs contain `civseed.exe`. If you download a standalone EXE, substitute `civseed-gpu.exe` or `civseed-cpu.exe` in the examples.
 
-Extract the Windows x64 ZIP and open PowerShell in the folder containing `civseed.exe`. Run `.\civseed.exe --version` to confirm `CivSeedCPP 0.8.0`. The commands `generate`, `scan` and `scan-games` share map options and default to `--map lakes --size tiny`.
+Extract the Windows x64 ZIP and open PowerShell in the folder containing `civseed.exe`. Run `.\civseed.exe --version` to confirm `CivSeedCPP 0.9.0`. The commands `generate`, `scan` and `scan-games` share map options and default to `--map lakes --size tiny`.
 
 ```powershell
 .\civseed.exe generate 12345 --game-seed 12344 --map continents --size standard --mode secret-societies --out continents.json
 .\civseed.exe generate 77923 --game-seed 77922 --map archipelago --size small --players 5 --city-states 8 --leader LEADER_ALEXANDER --until resources --out islands.json
 .\civseed.exe scan 12340 --count 14 --map continents --size small --game-seed 12344 --mode secret-societies --threads 2
 ```
+
+## Maps and sizes
 
 All six sizes are available for these 17 Gathering Storm scripts. The [registry](include/civseed/profile.hpp) also accepts exact file names such as `Continents_Islands.lua`. These names select compiled C++ implementations. Inland Sea and Tilted Axis have no horizontal wrap.
 
@@ -45,9 +48,9 @@ With Secret Societies, random leaders and default player counts, all 27 fields m
 
 ## Quick start
 
-[GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-gpu.exe) · [CPU-only EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-gpu.zip) · [CPU-only ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/SHA256SUMS.txt) · [Build from source](#build-from-source)
+[GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/civseed-gpu.exe) · [CPU-only EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/CivSeedCPP-0.9.0-win64-gpu.zip) · [CPU-only ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/CivSeedCPP-0.9.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/SHA256SUMS.txt) · [Build from source](#build-from-source)
 
-Extract the v0.8.0 ZIP and open PowerShell in the directory containing `civseed.exe`. Try a short search on map 1223. This checks game seeds 0 through 13 for a Victoria start adjacent to Paititi, with at least two horse tiles next to the wonder.
+Extract the v0.9.0 ZIP and open PowerShell in the directory containing `civseed.exe`. Try a short search on map 1223. This checks game seeds 0 through 13 for a Victoria start adjacent to Paititi, with at least two horse tiles next to the wonder.
 
 ```powershell
 .\civseed.exe scan-games 1223 --game-seed 0 --count 14 --leader victoria --threads 4 --max-distance 1 --min-horses 2
@@ -129,7 +132,8 @@ Both builds default to CPU. The GPU build supports automatic selection with `--b
 
 * The default backend is `cpu`. Native Windows DirectCompute builds support `scan --backend terrain` for all 103 supported script and size combinations. The 17 random map scripts have six sizes each. Mirror requires Tiny with `--start 1` or `--start 2`. The GPU handles fractals, landmass retries, island layers, ridges, climate, shallow-water expansion, mirroring and terrain filters. Only survivors return tile data. The CPU restores area information and continues through resources and starts. See [coverage and timings](benchmarks/TERRAIN.md).
 * `--backend gpu` uses that path for map-seed scans where available. Fixed-map scans and builds with only the ridge shader use the final ridge pass or pair. Use `--backend ridges` to force that implementation. Explicit GPU modes fail on device errors.
-* `--backend auto` tries the GPU with batches of at least 128 maps and at least 8,192 Tiny Lakes seeds, 4,096 Standard or Huge Lakes seeds, or 4,096 Continents or Pangaea seeds at any size. Auto selects the ridge backend for Duel and Tiny Pangaea. On native Windows builds, 13 additional [measured profiles](benchmarks/TERRAIN.md) use the full terrain path at 4,096 seeds and batches of at least 256. These are Tiny Mirror and the other 12 Standard scripts excluding Highlands and Inland Sea. Other searches and game seed rerolls use the CPU. Auto falls back with a diagnostic on device failure. Set `--batch-size` to 1–512 maps, default 256.
+* For longer scans use `--backend auto --batch-size 256 --stats`. The native Windows GPU build uses [timings for all 103 profiles](benchmarks/MATRIX.md) to select a backend for 4,096 or more map seeds with batches of 256–512. Most use `device` through wonder placement. Several small profiles use `terrain` or CPU for multi-threaded wonder searches. This is a fixed policy calibrated on a Ryzen 7 7800X3D and RTX 3070. Check `device_maps`, `terrain_maps` and `gpu_maps` for actual coverage.
+* Fixed-map rerolls, scans below 4,096 inputs and batches below 128 stay on CPU in auto mode. Batches of 128–255 retain the [earlier terrain and ridge thresholds](benchmarks/TERRAIN.md). Batch size defaults to 256 and accepts 1–512. Auto reports GPU setup, submission or readback failures and resumes on CPU from the first unfinished seed. See [recovery tests](benchmarks/RECOVERY.md).
 * `--wonder` accepts `paititi` (default), a natural wonder feature ID (6–29 or 36–45), or `none`. With `none`, distance is −1, neighboring horse and iron counts are zero, and wonder-specific thresholds are unavailable.
 * Combine `--min-land` at base terrain, `--min-river-tiles` at rivers and repeatable `--min-resource ID=COUNT` for map-wide resource tile counts after start adjustments. All conditions must pass. Add `--stats` for input, match, GPU map and rejection counts on stderr.
 * [Search::filters](include/civseed/scan.hpp) accepts thread-safe read-only predicates for any of the 14 stages. Call `scan_seeds` to get ordered hits and rejection counts. Rerolls reuse the resource stage or the first earlier predicate stage. See the [API example](benchmarks/BATCH.md) and [asynchronous pipeline tests](benchmarks/PIPELINE.md).
@@ -149,6 +153,38 @@ These commands use the GPU build. For the CPU-only build, replace `--backend ter
 All terrain minima apply together at `base`, before volcanoes and wonder placement. The Continents command requires at least 1,587 land tiles, 317 hills, 58 mountains, 635 coast tiles and 86 plains hills. A plains hill contributes to all applicable counts. Repeat `--min-terrain ID=COUNT` for any of the 17 terrain IDs (0–16). Repeating an ID keeps the largest minimum. The same filters work on the CPU, including `scan-games`.
 
 `terrain_maps` counts inputs to the GPU terrain path. `gpu_rejected` counts early rejections. `upload_bytes` and `readback_bytes` measure batch payloads, excluding initialization. If a custom `plots` callback must see all maps before terrain filtering, the host applies the thresholds after that callback.
+
+### Experimental GPU river and wonder filters
+
+Native Windows builds with DirectCompute support three `scan` modes for river and candidate filtering. Each starts with `terrain`. Use `rivers` to generate river paths and check the minimum number of river tiles on the GPU. Use `candidates` to compute ordered candidate lists for all 34 wonder rules and reject maps with no candidate for the requested wonder. Use `pipeline` to enable both. Mirror uses GPU rivers with `pipeline` and checks its four center positions on the CPU. It does not support `candidates` alone.
+
+```powershell
+.\civseed.exe scan 100000 --count 4096 --map continents --size standard --mode secret-societies --min-river-tiles 430 --wonder 20 --backend pipeline --threads 16 --stats
+```
+
+A candidate is only a possible location. With these three modes the CPU still places wonders, checks the final map, generates resources and evaluates starts. A custom `wonders` callback disables candidate rejection so the callback sees the placed map. `river_maps` and `candidate_maps` count maps submitted to each stage. `river_rejected` and `candidate_rejected` count device decisions already included in the stage totals. `post_upload` and `post_readback` give additional transfer sizes in bytes.
+
+The CPU reuses continent boundaries and marks volcano exclusion zones as it places them. In `pipeline`, two terrain buffers alternate on the GPU. The river and wonder stages reuse resident tiles and exchange compact edits with the CPU. Large batches overlap CPU work on one half with GPU work on the other. The new modes remain opt-in. See [measurements for the first three modes](benchmarks/ASYNC.md). For CPU-only builds, replace `pipeline` with `cpu`. The same thresholds work with `scan-games` on the CPU.
+
+### Keep rivers through wonder placement on the GPU
+
+`scan --backend resident` supports all 103 map and size combinations, including Tiny Mirror. After CPU continent and volcano generation, the GPU computes rivers, lakes, floodplains, ice, vegetation, reefs and final natural wonder placement without a host round trip between these stages. For wonder searches, maps missing the requested wonder can be discarded before transferring any tile edits. The CPU restores survivors, updates areas and cliffs, and continues through resources and starting positions.
+
+```powershell
+.\civseed.exe scan 100000 --map lakes --size tiny --mode secret-societies --count 4096 --threads 16 --backend resident --batch-size 256 --stats
+```
+
+`feature_maps` counts maps reaching lake and feature generation. `placement_maps` counts maps reaching final placement. `placement_rejected` counts maps that had candidates but did not place the requested wonder. These rejections already contribute to `rejected_wonders`. Custom stage callbacks from rivers through wonders disable early wonder rejection to preserve callback order. This backend is opt-in. On the test PC, it led all nine four-thread queries and both 16-thread Lakes queries. For the other 16-thread queries, `terrain` was fastest. See [validation and scan performance](benchmarks/PLACEMENT.md).
+
+### Generate continents and volcanoes on the GPU
+
+With `scan --backend device`, terrain, continents, volcanoes, rivers, lakes, features and natural wonder placement share GPU buffers on all 103 profiles. Only surviving maps return tile data. The CPU resolves options, handles retry windows and restores detailed checkpoints including cliffs before continuing through resources and starts. A GPU-enabled build is required. The CPU-only build needs no GPU runtime. See [performance and recovery tests](benchmarks/RECOVERY.md).
+
+```powershell
+.\civseed.exe scan 100000 --map continents --size standard --count 4096 --threads 16 --batch-size 256 --mode secret-societies --min-river-tiles 430 --wonder 20 --backend device --stats
+```
+
+Use `post_upload=0` to check for intermediate uploads. Compare `readback_bytes + post_readback` for the same query across backends. Queries that keep most maps can transfer more bytes because the CPU needs both the original terrain and subsequent edits. On a Ryzen 7 7800X3D and RTX 3070 the parallel continent and volcano kernels put `device` ahead of `resident` by 5–43% in nine 16-thread scans. See [initial GPU stage timings](benchmarks/GPU-STAGES.md) and [the original data flow](benchmarks/DEVICE.md). Set `CIVSEED_GPU_TIMING=1` for cumulative GPU microseconds per stage.
 
 ### Search for Paititi
 

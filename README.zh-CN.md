@@ -4,27 +4,30 @@
 
 用地图种子和游戏种子生成《文明 VI》风云变幻的首回合地图，或批量寻找出生在帕依提提旁的种子。独立 C++20 命令行工具和静态库支持自定义领袖、玩家人数、城邦数和秘密结社模式，输出包含资源、沿海低地和出生点的 JSON 地图或 CSV 筛选结果。运行时无需游戏、Python、Lua、游戏 DLL 或数据库。
 
-| v0.8.0 | 覆盖范围 |
+| v0.9.0 | 覆盖范围 |
 | --- | --- |
 | 地图生成与筛选 | **18 种地图脚本，103 种地图和尺寸组合**，含仅限极小的镜像地图 |
-| 批量搜索 | CPU 多线程或 DirectCompute 地形生成、分阶段筛选和固定地图状态复用 |
+| 批量搜索 | 支持 CPU 多线程和 DirectCompute 加速，GPU 可计算至自然奇观放置阶段，支持分阶段筛选和固定地图状态复用 |
+| [GPU 实测](benchmarks/MATRIX.md) | `scan --backend auto` 覆盖全部 103 种组合。另对 26,471 张地图逐格核对，14 个阶段与 CPU 一致。 |
 | [验证记录](VALIDATION.md) | 104 局实机首回合逐格对照通过，覆盖全部 103 种组合。另有 130 份 Python 离线对照通过 |
 
 **原始 Python 项目**为 [bingyang1132/civ6-seed-scout](https://github.com/bingyang1132/civ6-seed-scout)。感谢 bingyang1132 提供玩家抽取、地图生成流程和 MapDump 采集工具，为独立 C++ 实现和逐格验证提供了参考。
 
-## 地图与尺寸
+## Windows x64 下载
 
-[GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-gpu.exe) · [纯 CPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-gpu.zip) · [纯 CPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/SHA256SUMS.txt) · [中英文更新说明](RELEASE_NOTES.md)
+[GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/civseed-gpu.exe) · [纯 CPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/CivSeedCPP-0.9.0-win64-gpu.zip) · [纯 CPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/CivSeedCPP-0.9.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/SHA256SUMS.txt) · [中英文更新说明](RELEASE_NOTES.md)
 
 Windows x64 用户可以直接运行独立 EXE。GPU 版需要支持 Direct3D 11 功能级别 11_0 的显卡才能启用硬件加速。纯 CPU 版无需 Direct3D。两个 ZIP 内的程序都叫 `civseed.exe`，直接下载 EXE 时，请将下文的程序名替换为 `civseed-gpu.exe` 或 `civseed-cpu.exe`。
 
-下载 Windows x64 压缩包，解压后在 `civseed.exe` 所在目录打开 PowerShell。使用 `.\civseed.exe --version` 可确认版本为 `CivSeedCPP 0.8.0`。 `generate`、`scan` 和 `scan-games` 共用地图参数，默认 `--map lakes --size tiny`。
+下载 Windows x64 压缩包，解压后在 `civseed.exe` 所在目录打开 PowerShell。使用 `.\civseed.exe --version` 可确认版本为 `CivSeedCPP 0.9.0`。 `generate`、`scan` 和 `scan-games` 共用地图参数，默认 `--map lakes --size tiny`。
 
 ```powershell
 .\civseed.exe generate 12345 --game-seed 12344 --map continents --size standard --mode secret-societies --out continents.json
 .\civseed.exe generate 77923 --game-seed 77922 --map archipelago --size small --players 5 --city-states 8 --leader LEADER_ALEXANDER --until resources --out islands.json
 .\civseed.exe scan 12340 --count 14 --map continents --size small --game-seed 12344 --mode secret-societies --threads 2
 ```
+
+## 地图与尺寸
 
 以下 17 种风云变幻随机地图可选六种尺寸。也可传入[配置表](include/civseed/profile.hpp)中的完整脚本名，例如 `Continents_Islands.lua`。名称只用于选择 C++ 实现，运行时无需脚本文件。内海和倾斜轴不横向环绕。
 
@@ -45,9 +48,9 @@ Windows x64 用户可以直接运行独立 EXE。GPU 版需要支持 Direct3D 11
 
 ## 快速开始
 
-[GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-gpu.exe) · [纯 CPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-gpu.zip) · [纯 CPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/CivSeedCPP-0.8.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.8.0/SHA256SUMS.txt) · [从源码构建](#从源码构建和离线验收)
+[GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/civseed-gpu.exe) · [纯 CPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/CivSeedCPP-0.9.0-win64-gpu.zip) · [纯 CPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/CivSeedCPP-0.9.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/SHA256SUMS.txt) · [从源码构建](#从源码构建和离线验收)
 
-解压 v0.8.0 的 Windows 包，在含 `civseed.exe` 的目录打开 PowerShell。下面的命令固定地图种子 1223，枚举游戏种子 0 到 13，寻找维多利亚出生点与帕依提提相邻、奇观旁至少有两格马的开局。
+解压 v0.9.0 的 Windows 包，在含 `civseed.exe` 的目录打开 PowerShell。下面的命令固定地图种子 1223，枚举游戏种子 0 到 13，寻找维多利亚出生点与帕依提提相邻、奇观旁至少有两格马的开局。
 
 ```powershell
 .\civseed.exe scan-games 1223 --game-seed 0 --count 14 --leader victoria --threads 4 --max-distance 1 --min-horses 2
@@ -142,7 +145,8 @@ $map.starts[0] -join ','
 
 - 默认 `--backend cpu`。原生 Windows DirectCompute 构建的 `scan --backend terrain` 覆盖全部 103 种有效组合。17 种随机地图各支持六种尺寸，镜像地图只支持极小尺寸，需指定 `--start 1` 或 `--start 2`。GPU 负责分形场、陆块重试、岛屿叠加、山脊、气候、浅海扩展、镜像和地形筛选，只回传通过筛选的地图格子。CPU 恢复区域信息并继续生成后续内容，包括资源和出生点。详见[验证范围与实测性能](benchmarks/TERRAIN.md)。
 - `--backend gpu` 在上述换图任务中使用完整地形路径。固定地图重抽或仅含山脊内核的构建使用山脊路径。`--backend ridges` 可以强制只在 GPU 计算终段山脊。显式选择这些 GPU 后端时设备不可用会报错。
-- `--backend auto` 在每批至少 128 张时才尝试显卡。输入门槛为极小千湖 8192 张，标准或巨大千湖 4096 张，大陆和盘古任意尺寸 4096 张。决斗和极小盘古自动选用仅山脊后端。原生 Windows 版还对[新增的 13 种组合](benchmarks/TERRAIN.md)启用完整 GPU 地形，需每批至少 256 张、总量至少 4096 张，适用于极小镜像和此次新增脚本中除高地、内海外的 12 种标准地图。其余任务包括固定地图重抽走 CPU。自动模式设备故障会报告并回退 CPU。`--batch-size` 范围 1～512，默认 256。
+- 大批量刷图建议使用 `--backend auto --batch-size 256 --stats`。原生 Windows GPU 版在总量至少 4,096、批量 256～512 时，按 [103 种组合的实测结果](benchmarks/MATRIX.md)选择后端。多数使用 `device`，在 GPU 上完成到自然奇观放置的计算。多线程奇观搜索中，部分较小地图使用 `terrain` 或 CPU。策略根据 Ryzen 7 7800X3D 和 RTX 3070 的测试制定，实际路径看 `device_maps`、`terrain_maps` 和 `gpu_maps`。
+- 自动模式下，固定地图重抽、总量少于 4,096 或批量小于 128 的任务使用 CPU。批量 128～255 沿用[原地形和山脊策略](benchmarks/TERRAIN.md)。批量范围 1～512，默认 256。自动模式在设备初始化、提交或读回失败时报告错误，从首个未处理种子开始用 CPU 续跑。详见[故障恢复测试](benchmarks/RECOVERY.md)。
 - `--wonder` 默认 `paititi`，也支持自然奇观特征 ID（6～29、36～45）。`none` 取消奇观条件，距离列为 −1，相邻马和铁列为 0，此时不能设置奇观距离或相邻资源门槛。
 - `--min-land` 统计基础地形阶段的陆地格数，`--min-river-tiles` 统计河流阶段临河格数。`--min-resource ID=数量` 统计出生点调整后的全图资源格数，可重复指定。各条件取交集。`--stats` 将输入数、命中数、GPU 处理的地图数和各阶段淘汰数写入标准错误，CSV 仍按种子升序输出。
 - [C++ API](include/civseed/scan.hpp) 支持在全部 14 个阶段注册只读谓词。筛选在多个工作线程并发运行，回调需要线程安全。固定地图会复用资源阶段或首个更早的谓词阶段，保证每次检查都能看到该局玩家名单。详见[C++ 示例](benchmarks/BATCH.md)和[异步流水线报告](benchmarks/PIPELINE.md)。
@@ -162,6 +166,38 @@ $map.starts[0] -join ','
 所有地形门槛都在 `base` 阶段统计，早于火山和奇观放置。大陆示例要求至少 1587 格陆地、317 格丘陵、58 格山脉、635 格海岸和 86 格平原丘陵。平原丘陵同时计入陆地、丘陵和平原丘陵。`--min-terrain ID=数量` 支持 0～16 的地形编号，同一编号重复指定时取最大值。纯 CPU 和 `scan-games` 也支持相同条件。
 
 `terrain_maps` 为进入 GPU 地形流程的种子总数，`gpu_rejected` 为显卡提前淘汰数。`upload_bytes` 与 `readback_bytes` 统计批次有效载荷，不含设备初始化。若注册了更早的 `plots` 自定义回调，所有地图都需先由回调检查，地形门槛改由 CPU 检查。
+
+### 实验性 GPU 河流与奇观筛选
+
+原生 Windows DirectCompute 版的 `scan` 提供三种河流与奇观候选筛选模式，均先使用 `terrain` 生成地形。`rivers` 在显卡上生成河流并检查临河格数。`candidates` 在显卡上为 34 种自然奇观计算有序候选列表，目标奇观没有候选位置时直接淘汰。`pipeline` 同时启用这两项。镜像地图用 `pipeline` 时在显卡上生成河流，四个中心位置仍由 CPU 检查，不能单独选择 `candidates`。
+
+```powershell
+.\civseed.exe scan 100000 --count 4096 --map continents --size standard --mode secret-societies --min-river-tiles 430 --wonder 20 --backend pipeline --threads 16 --stats
+```
+
+有候选位置不代表一定会生成该奇观。以上三种模式由 CPU 负责最终放置与核对、资源和出生点计算。自定义 `wonders` 回调需要观察已放置的地图，因此会关闭候选阶段的提前淘汰。`river_maps` 和 `candidate_maps` 是各阶段送入显卡的地图数，`river_rejected` 和 `candidate_rejected` 是显卡直接淘汰的数量，已计入各阶段总淘汰数。`post_upload` 和 `post_readback` 分别统计新增的上传和回读字节数。
+
+CPU 复用大洲边界队列，并在放置火山时标记周围禁放区。`pipeline` 让两套显存缓冲区交替保存地形，河流和奇观候选阶段复用其中的数据，只上传必要的修改。批次足够大时，CPU 与 GPU 交错处理前后两段。这些后端需手动启用。详见[前三种模式的性能实测](benchmarks/ASYNC.md)。纯 CPU 版将示例的 `pipeline` 改为 `cpu` 即可。固定地图重抽游戏种子时，`scan-games` 也可使用相同门槛。
+
+### 从河流到自然奇观放置都留在显存中
+
+`scan --backend resident` 支持全部 103 种地图与尺寸组合，包括极小镜像。CPU 完成大洲与火山后，GPU 连续生成河流、湖泊、泛滥平原、冰层、植被和礁石，计算自然奇观候选并完成最终放置。上述阶段间无需回传地图。搜索指定奇观时，显卡可直接淘汰未生成该奇观的地图。CPU 恢复幸存地图，更新区域和悬崖，再继续生成资源与出生点。
+
+```powershell
+.\civseed.exe scan 100000 --map lakes --size tiny --mode secret-societies --count 4096 --threads 16 --backend resident --batch-size 256 --stats
+```
+
+`feature_maps` 是进入湖泊和地貌阶段的地图数，`placement_maps` 是进入奇观放置阶段的地图数。`placement_rejected` 是有候选但未生成目标奇观的地图数，已计入 `rejected_wonders`。若注册了从河流至奇观阶段的自定义回调，显卡会关闭奇观提前淘汰以保证回调顺序。该后端需手动选择。本机 4 线程实测九组查询均以 `resident` 最快。16 线程下，极小和标准千湖由 `resident` 领先，其他七组以 `terrain` 最快。详见[一致性验证和刷图实测](benchmarks/PLACEMENT.md)。
+
+### 在 GPU 上划分大洲和生成火山
+
+`scan --backend device` 覆盖全部 103 种地图与尺寸组合。基础地形、大洲、火山、河流、湖泊、地貌和自然奇观放置共享显存，只有通过筛选的地图才回传逐格数据。CPU 负责解析配置、管理地块生成的重试批次、恢复包括悬崖在内的详细状态，随后生成资源和出生点。该模式需要启用 GPU 的构建，纯 CPU 版无需显卡运行库。详见[最新性能与故障恢复测试](benchmarks/RECOVERY.md)。
+
+```powershell
+.\civseed.exe scan 100000 --map continents --size standard --count 4096 --threads 16 --batch-size 256 --mode secret-societies --min-river-tiles 430 --wonder 20 --backend device --stats
+```
+
+`post_upload=0` 表示没有中间地图上传。比较不同后端的回传量时要合计 `readback_bytes` 与 `post_readback`。如果大部分地图都要保留，CPU 需要同时恢复基础地形与后续修改，回传量可能上升。大洲和火山并行化后，本机 7800X3D 与 RTX 3070 上的 9 组 16 线程刷图测试中，`device` 比 `resident` 快 5% 至 43%。详见[首轮 GPU 分阶段计时与刷图实测](benchmarks/GPU-STAGES.md)及[原版流水线说明](benchmarks/DEVICE.md)。设置 `CIVSEED_GPU_TIMING=1` 可查看各 GPU 阶段累计微秒数。
 
 ### 帕依提提示例
 

@@ -90,23 +90,23 @@ struct Result {
 };
 
 #ifdef CIVSEED_TERRAIN_GPU
-// New scripts were measured with 256-map batches. Restrict automatic
-// selection to profiles with a >10% gain in the 4096-seed benchmark.
-// See benchmarks/TERRAIN.md for cold-start costs and explicit overrides.
-bool prefer_extended_terrain(const Search& q) {
-    if (q.count<4096 || q.batch_size<256) return false;
-    if (q.options.script==Script::mirror) return q.options.size==MapSize::tiny;
-    if (q.options.size!=MapSize::standard) return false;
-    switch (q.options.script) {
-    case Script::continents_islands: case Script::seven_seas: case Script::archipelago:
-    case Script::fractal: case Script::island_plates: case Script::primordial:
-    case Script::small_continents: case Script::splintered_fractal: case Script::terra:
-    case Script::tilted_axis: case Script::wetlands: case Script::shuffle:
-        return true;
-    default: return false;
-    }
+// With fewer workers the CPU tail of a terrain-only scan can dominate.
+// Keep these exceptions limited to the measured type of wonder search.
+Backend measured_backend(const Search& q) {
+    const auto script=q.options.script;
+    const auto size=q.options.size;
+    if (q.threads<16 || q.wonder<0 || q.has_terrain_filter() || q.min_river_tiles || !q.filters.empty())
+        return Backend::device;
+    if (script==Script::highlands && size<=MapSize::tiny &&
+        q.count<(size==MapSize::duel ? 16384 : 8192))
+        return Backend::cpu;
+    if ((script==Script::tilted_axis && size<=MapSize::small) ||
+        script==Script::mirror ||
+        (size==MapSize::duel && (script==Script::continents || script==Script::terra ||
+                                 script==Script::wetlands)))
+        return Backend::terrain;
+    return Backend::device;
 }
-
 #endif
 
 struct Plan {
@@ -136,13 +136,21 @@ struct Plan {
         for (int t=0;t<=World::deep;++t) if (counts[t]<q.min_terrain[t]) return false;
         return true;
     }
+    bool river_ok(const World& w) const {
+        int count=0;
+        for (int i=0;i<w.N && count<q.min_river_tiles;++i) count+=w.on_river(i);
+        return count>=q.min_river_tiles;
+    }
     Result evaluate(World& world, std::int64_t seed, std::int64_t game, detail::StartCache* cache,
-                    const std::uint8_t* packed=nullptr,std::uint32_t base_draws=0) const {
+                    const std::uint8_t* packed=nullptr,std::uint32_t base_draws=0,int stop=-1,
+                    std::span<const std::uint32_t> resident={},
+                    std::span<const std::uint32_t> geology={}) const {
         Grid tiles;
         int index=stage_index(world.stage());
         Hit hit{seed,game,{},-1,-1,0,0};
         do {
             if (index==1 && (!packed || !filters[0].empty()) && !terrain_ok(world)) return {{},1};
+            if (index==4 && q.min_river_tiles && (!q.gpu_rivers() || q.whole()) && !river_ok(world)) return {{},4};
             for (auto filter:filters[index])
                 if (!filter->accept(world)) return {{},index};
             if (q.wonder>=0 && index==std::max(wonders,q.vary_game ? checkpoint : 0)) {
@@ -172,8 +180,13 @@ struct Plan {
                 }
                 if (filters.back().empty()) break;
             }
+            if (index==stop) return {{},-1}; // resume after the next GPU stage
             ++index;
             if (packed && index==1) detail::BatchItem::restore_base(world,packed,base_draws);
+            else if (!geology.empty() && (index==2 || index==3))
+                detail::BatchItem::restore_geology(world,geology,index);
+            else if (!resident.empty() && (index==4 || index==5 || index==6 || index==(q.options.script==Script::mirror ? 7 : 8)))
+                detail::BatchItem::restore_resident(world,resident,index);
             else if (!(cache ? cache->advance(world) : world.advance())) break;
         } while (true);
         return {hit,0};
@@ -193,8 +206,11 @@ void Search::validate() const {
     if (min_land<0 || min_hills<0 || min_mountains<0 ||
         std::any_of(min_terrain.begin(),min_terrain.end(),[](int n){return n<0;}))
         throw std::invalid_argument("negative terrain threshold");
-    if (backend==Backend::terrain && vary_game)
-        throw std::invalid_argument("terrain backend requires scan, not scan-games");
+    if (min_river_tiles<0) throw std::invalid_argument("negative river threshold");
+    if (vary_game && (backend==Backend::terrain || gpu_rivers() || backend==Backend::candidates))
+        throw std::invalid_argument("this backend requires scan");
+    if (backend==Backend::candidates && options.script==Script::mirror)
+        throw std::invalid_argument("Mirror places its center wonder during cliffs, use pipeline or terrain");
     if (batch_size<1 || batch_size>512) throw std::invalid_argument("expected batch size 1..512");
     if (wonder!=-1 && !World::wonder(wonder)) throw std::invalid_argument("invalid natural wonder ID");
     if (wonder==-1 && (max_distance!=65535 || min_horses || min_iron))
@@ -205,9 +221,48 @@ void Search::validate() const {
     }
 }
 
+// For native D3D11 the full batch policy is calibrated in
+// benchmarks/MATRIX.md. Smaller batches retain the earlier crossover rules.
+Backend detail::auto_backend(const Search& q) {
+#if !defined(CIVSEED_D3D11)
+    (void)q;
+    return Backend::cpu;
+#else
+    if (q.vary_game || q.count<4096 || q.batch_size<128) return Backend::cpu;
+    const auto script=q.options.script;
+    const auto size=q.options.size;
+#ifdef CIVSEED_TERRAIN_GPU
+    if (q.batch_size>=256) return measured_backend(q);
+#endif
+    if (script==Script::pangaea && size<=MapSize::tiny) return Backend::ridges;
+    if (script==Script::continents || script==Script::pangaea ||
+        (script==Script::lakes && (size==MapSize::standard || size==MapSize::huge ||
+         (size==MapSize::tiny && q.count>=8192)))) {
+#ifdef CIVSEED_TERRAIN_GPU
+        return Backend::terrain;
+#else
+        return Backend::ridges;
+#endif
+    }
+    return Backend::cpu;
+#endif
+}
+
 ScanStats scan_seeds(const Search& q, const std::function<void(const Hit&)>& emit) {
-    q.validate();
-    Plan plan(q);
+    return detail::scan_with_factory(q,emit,detail::create_terrain);
+}
+
+ScanStats detail::scan_with_factory(const Search& request,const std::function<void(const Hit&)>& emit,
+                                    TerrainFactory factory) {
+    request.validate();
+    // Callbacks must retain their identity and mutable state across fallback.
+    Plan plan(request);
+    std::optional<Search> accelerated;
+    if (request.backend==Backend::automatic) {
+        accelerated=request;
+        accelerated->backend=auto_backend(request);
+    }
+    const auto& q=accelerated ? *accelerated : request;
     ScanStats stats;
     std::optional<World> saved;
     const int layers=q.options.script==Script::highlands ? 1 : 2;
@@ -217,32 +272,19 @@ ScanStats scan_seeds(const Search& q, const std::function<void(const Hit&)>& emi
     std::vector<detail::Packet> packets;
     std::vector<detail::Output> outputs;
     auto fallback=[&](const std::exception& error) {
-        if (q.backend!=Backend::automatic) throw;
+        if (request.backend!=Backend::automatic) throw;
         terrain_device.reset();
         stats.fallback=error.what();
         device.reset();
     };
-    // Only opt in automatically for workloads with measured end-to-end gains.
-    // Explicit GPU remains available on every script and size.
-    bool prefer_gpu=!q.vary_game && q.batch_size>=128 &&
-        ((q.options.script==Script::lakes && q.options.size==MapSize::tiny && q.count>=8192) ||
-         (q.options.script==Script::lakes && (q.options.size==MapSize::standard ||
-          q.options.size==MapSize::huge) && q.count>=4096) ||
-         ((q.options.script==Script::continents || q.options.script==Script::pangaea) && q.count>=4096));
-    bool use_terrain=q.backend==Backend::terrain;
+    bool use_terrain=q.backend==Backend::terrain || q.gpu_rivers() || q.gpu_candidates();
 #ifdef CIVSEED_TERRAIN_GPU
-    if (!q.vary_game && q.backend==Backend::automatic)
-        use_terrain=prefer_extended_terrain(q);
-    // With few Pangaea retries, ridge-only wins on the two smallest sizes.
-    bool prefer_ridges=q.options.script==Script::pangaea && q.options.size<=MapSize::tiny;
-    if (!q.vary_game)
-        use_terrain|=q.backend==Backend::gpu ||
-            (q.backend==Backend::automatic && prefer_gpu && !prefer_ridges);
+    use_terrain|=!q.vary_game && q.backend==Backend::gpu;
 #endif
     if (use_terrain) {
-        try { terrain_device=detail::create_terrain(capacity,q,plan.filters[0].empty()); }
+        try { terrain_device=factory(capacity,q,plan.filters[0].empty()); }
         catch (const std::exception& e) { fallback(e); }
-    } else if (q.backend==Backend::gpu || q.backend==Backend::ridges || (q.backend==Backend::automatic && prefer_gpu)) {
+    } else if (q.backend==Backend::gpu || q.backend==Backend::ridges) {
         try {
             device=detail::create_device(capacity*layers);
             packets.resize(capacity*layers);
@@ -272,6 +314,13 @@ ScanStats scan_seeds(const Search& q, const std::function<void(const Hit&)>& emi
             saved->run_until("base");
             if (!plan.terrain_ok(*saved)) {
                 stats.rejected[1]=q.count;
+                return stats;
+            }
+        }
+        if (q.min_river_tiles && plan.checkpoint>4) {
+            saved->run_until("rivers");
+            if (!plan.river_ok(*saved)) {
+                stats.rejected[4]=q.count;
                 return stats;
             }
         }
@@ -315,6 +364,93 @@ ScanStats scan_seeds(const Search& q, const std::function<void(const Hit&)>& emi
                 stats.upload_bytes+=n*sizeof(detail::TerrainSeed);
             } catch (const std::exception& e) { fallback(e); }
         };
+        const bool do_rivers=q.gpu_rivers(),do_wonders=q.gpu_candidates() && !q.fused();
+        const int stride=tiles*(q.options.script==Script::mirror ? 2 : 1);
+        // Two CPU ranges alternate on a single immediate context. A range
+        // always retains original terrain slot indices through compaction.
+        struct Chunk {
+            int lo,hi;
+            std::vector<int> active;
+            std::vector<std::uint32_t> input;
+        };
+        Chunk a{},b{};
+        std::vector<std::optional<World>> worlds;
+        detail::PostResults post;
+        auto slot=[&](int i){return int(data.meta[2+3*i])-1;};
+        auto begin=[&](Chunk& chunk) {
+            workers.each(chunk.hi-chunk.lo,[&](int offset) {
+                int i=chunk.lo+offset;
+                auto record=data.meta.data()+2+3*i;
+                if (!record[0]) {
+                    results[i]={{},1};
+                    return;
+                }
+                auto tile=data.data.data()+slot(i)*stride;
+                auto w=detail::BatchItem::restore_plots(q,static_cast<std::uint32_t>(first+i),tile,record[1]);
+                results[i]=plan.evaluate(w,first+i,q.game_seed,nullptr,tile,record[2],
+                                         do_rivers ? 3 : do_wonders ? 7 : -1);
+                if (results[i].rejected==-1) worlds[i].emplace(std::move(w));
+            });
+        };
+        auto prepare=[&](Chunk& chunk,bool river) {
+            chunk.active.clear();
+            for (int i=chunk.lo;i<chunk.hi;++i)
+                if (results[i].rejected==-1) chunk.active.push_back(i);
+            int n=int(chunk.active.size());
+            if (!n) return;
+            int words=river ? (tiles+7)/8+2 : do_rivers ? tiles/4+1 : tiles/2;
+            chunk.input.resize(n*words);
+            workers.each(n,[&](int j) {
+                int i=chunk.active[j];
+                int saved=do_rivers ? slot(i)*(stride/4) : -1;
+                detail::BatchItem::pack_post(*worlds[i],river,chunk.input.data()+j*words,saved);
+            });
+        };
+        auto launch=[&](const Chunk& chunk,bool river) {
+            int n=int(chunk.active.size());
+            if (!n) return;
+            terrain_device->submit_post(river,n,chunk.input);
+            (river ? stats.river_maps : stats.candidate_maps)+=n;
+            stats.post_upload+=chunk.input.size()*4;
+        };
+        auto account=[&](const detail::PostResults& rows,int n,bool river) {
+            stats.post_readback+=(rows.meta.size()+rows.data.size())*4;
+            for (int j=0;j<n;++j) {
+                if (q.fused()) {
+                    int reason=rows.rejected(j) ? int(rows.meta[1+3*j]) : -1;
+                    if (reason==0) {++stats.river_rejected;continue;}
+                    ++stats.feature_maps;
+                    ++stats.candidate_maps;
+                    if (reason==1) {++stats.candidate_rejected;continue;}
+                    ++stats.placement_maps;
+                    if (reason==2) ++stats.placement_rejected;
+                } else if (rows.rejected(j)) ++(river ? stats.river_rejected : stats.candidate_rejected);
+            }
+        };
+        auto collect=[&](const Chunk& chunk,bool river) {
+            if (chunk.active.empty()) return;
+            terrain_device->collect_post(post);
+            account(post,int(chunk.active.size()),river);
+        };
+        auto resume=[&](const Chunk& chunk,bool river) {
+            if (chunk.active.empty()) return;
+            workers.each(int(chunk.active.size()),[&](int j) {
+                int i=chunk.active[j];
+                if (post.rejected(j)) {
+                    bool by_river=river && (!q.fused() || !post.meta[1+3*j]);
+                    results[i]={{},by_river ? 4 : plan.wonders};
+                } else {
+                    auto& w=*worlds[i];
+                    if (q.fused()) detail::BatchItem::restore_resident(w,post.row(j),4);
+                    else if (river) detail::BatchItem::restore_rivers(w,post.row(j),post.meta[3+3*j]);
+                    else detail::BatchItem::restore_wonders(w,post.row(j));
+                    results[i]=plan.evaluate(w,first+i,q.game_seed,nullptr,nullptr,0,
+                                             river && do_wonders ? 7 : -1,
+                                             q.fused() ? post.row(j) : std::span<const std::uint32_t>{});
+                }
+                if (results[i].rejected!=-1) worlds[i].reset();
+            });
+        };
         submit(first);
         while (terrain_device && first<end) {
             int size=int(std::min<std::int64_t>(end-first,capacity));
@@ -326,16 +462,61 @@ ScanStats scan_seeds(const Search& q, const std::function<void(const Hit&)>& emi
             stats.readback_bytes+=data.metadata_bytes+data.data.size();
             if (first+size<end) submit(first+size);
             results.resize(size);
-            workers.each(size,[&](int i) {
-                auto record=data.meta.data()+2+3*i;
-                if (!record[0]) {
-                    results[i]={{},1};
-                    return;
+            a.lo=0;
+            a.hi=size;
+            if (q.whole()) {
+                stats.device_maps+=size;
+                const auto& rows=data.post;
+                stats.river_maps+=data.meta[1];
+                account(rows,int(data.meta[1]),true);
+                // Each retry window stages a full batch of fixed-size headers,
+                // even when the host can skip parsing most of those entries.
+                stats.post_readback+=data.post_header_bytes-rows.meta.size()*4;
+                const unsigned prefix=1+tiles/2;
+                workers.each(size,[&](int i) {
+                    int m=slot(i);
+                    if (m<0) {results[i]={{},1};return;}
+                    if (rows.rejected(m)) {
+                        results[i]={{},rows.meta[1+3*m] ? plan.wonders : 4};
+                        return;
+                    }
+                    auto row=rows.row(m);
+                    if (row.size()<prefix+8) throw std::runtime_error("short GPU device record");
+                    auto tile=reinterpret_cast<const std::uint8_t*>(row.data());
+                    auto record=data.meta.data()+2+3*i;
+                    auto w=detail::BatchItem::restore_plots(q,static_cast<std::uint32_t>(first+i),tile,record[1]);
+                    results[i]=plan.evaluate(w,first+i,q.game_seed,nullptr,tile,record[2],-1,
+                                             row.subspan(prefix),row.subspan(stride/4,prefix-stride/4));
+                });
+            } else if (!do_rivers && !do_wonders) {
+                begin(a);
+            } else {
+                worlds.resize(size);
+                // Avoid splitting short tails that cannot fill the workers.
+                if (size>=std::max(32,4*q.threads)) a.hi=(size+1)/2;
+                b.lo=a.hi;
+                b.hi=size;
+                begin(a);
+                prepare(a,do_rivers);
+                launch(a,do_rivers);
+                if (b.lo<b.hi) begin(b);
+                prepare(b,do_rivers);
+                collect(a,do_rivers);
+                launch(b,do_rivers);
+                resume(a,do_rivers);
+                if (do_rivers && do_wonders) prepare(a,false);
+                collect(b,do_rivers);
+                if (do_rivers && do_wonders) launch(a,false);
+                resume(b,do_rivers);
+                if (do_rivers && do_wonders) {
+                    prepare(b,false);
+                    collect(a,false);
+                    launch(b,false);
+                    resume(a,false);
+                    collect(b,false);
+                    resume(b,false);
                 }
-                auto tile=data.data.data()+(record[0]-1)*tiles*(q.options.script==Script::mirror ? 2 : 1);
-                auto w=detail::BatchItem::restore_plots(q,static_cast<std::uint32_t>(first+i),tile,record[1]);
-                results[i]=plan.evaluate(w,first+i,q.game_seed,nullptr,tile,record[2]);
-            });
+            }
             publish();
         }
     }

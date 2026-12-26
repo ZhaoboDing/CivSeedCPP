@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(CivSeedCPP VERSION 0.8.0 LANGUAGES CXX)
+project(CivSeedCPP VERSION 0.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 if(MSVC)
@@ -38,7 +38,17 @@ if(CIVSEED_D3D11)
             COMMAND compile_lakes "${CMAKE_CURRENT_SOURCE_DIR}/src/lakes.hlsl"
                     "${CMAKE_CURRENT_BINARY_DIR}/lakes_dxbc.hpp"
             DEPENDS compile_lakes src/lakes.hlsl VERBATIM)
-        target_sources(civseed PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/lakes_dxbc.hpp")
+        add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/post_dxbc.hpp"
+            COMMAND compile_lakes "${CMAKE_CURRENT_SOURCE_DIR}/src/post.hlsl"
+                    "${CMAKE_CURRENT_BINARY_DIR}/post_dxbc.hpp" riverStage wonderStage featureStage placementStage
+            DEPENDS compile_lakes src/post.hlsl VERBATIM)
+        add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/continents_dxbc.hpp"
+            COMMAND compile_lakes "${CMAKE_CURRENT_SOURCE_DIR}/src/continents.hlsl"
+                    "${CMAKE_CURRENT_BINARY_DIR}/continents_dxbc.hpp" indexStage continentStage volcanoStage
+            DEPENDS compile_lakes src/continents.hlsl VERBATIM)
+        target_sources(civseed PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/lakes_dxbc.hpp"
+            "${CMAKE_CURRENT_BINARY_DIR}/continents_dxbc.hpp"
+            "${CMAKE_CURRENT_BINARY_DIR}/post_dxbc.hpp")
         target_compile_definitions(civseed PRIVATE CIVSEED_TERRAIN_GPU)
     endif()
     target_include_directories(civseed PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")

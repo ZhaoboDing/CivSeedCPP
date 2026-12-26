@@ -1,0 +1,3 @@
+map,size,wonder,rivers,count,threads,batch,backend,seconds,rate,matched,rejected_rivers,rejected_wonders,river_maps,candidate_maps,river_rejected,candidate_rejected,upload_bytes,readback_bytes,post_upload,post_readback,sha256,feature_maps,placement_maps,placement_rejected,trial
+continents,standard,paititi,0,65537,16,256,cpu,35.28794199996628,1857.206634494656,10503,0,55034,0,0,0,0,0,0,0,0,a60070d11afaf19a3ab977fca12f03dc9b1022de36d12204cf8210d893302dfc,0,0,0,1
+continents,standard,paititi,0,65537,16,256,auto,10.012293600011617,6545.653035976088,10503,0,55034,65537,65537,0,0,4194368,1105740,0,163729676,a60070d11afaf19a3ab977fca12f03dc9b1022de36d12204cf8210d893302dfc,65537,65537,55034,1

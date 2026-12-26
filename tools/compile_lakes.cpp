@@ -8,17 +8,20 @@
 #include <iostream>
 #include <iterator>
 #include <string>
+#include <vector>
 
 int main(int argc,char** argv) {
-    if (argc!=3) return 2;
+    if (argc<3) return 2;
     std::ifstream shader(argv[1]);
     std::string src((std::istreambuf_iterator<char>(shader)),{});
     std::ofstream header(argv[2]);
     if (src.empty() || !header) return 2;
-    for (auto name:{"landmass","seedPlots","layerFields","applyLayer","localFields","localRelief","initial","histogram","overlay","plates","reliefFields","ridges",
-                    "classify","climateFields","terrain"}) {
+    std::vector<const char*> entries(argv+3,argv+argc);
+    if (entries.empty()) entries={"landmass","seedPlots","layerFields","applyLayer","localFields","localRelief","initial","histogram","overlay","plates","reliefFields","ridges",
+                    "classify","climateFields","terrain"};
+    for (auto name:entries) {
         Microsoft::WRL::ComPtr<ID3DBlob> code,errors;
-        HRESULT hr=D3DCompile(src.data(),src.size(),"lakes.hlsl",nullptr,nullptr,name,
+        HRESULT hr=D3DCompile(src.data(),src.size(),argv[1],nullptr,nullptr,name,
                               "cs_5_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
         if (FAILED(hr)) {
             if (errors) std::cerr<<static_cast<const char*>(errors->GetBufferPointer());

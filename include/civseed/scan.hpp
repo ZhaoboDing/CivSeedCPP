@@ -5,7 +5,7 @@
 
 namespace civseed {
 
-enum class Backend { cpu, gpu, automatic, terrain, ridges };
+enum class Backend { cpu, gpu, automatic, terrain, ridges, rivers, candidates, pipeline, resident, device };
 
 struct StageFilter {
     std::string stage;
@@ -33,6 +33,13 @@ struct Search {
         return min_land || min_hills || min_mountains ||
             std::any_of(min_terrain.begin(),min_terrain.end(),[](int n){return n!=0;});
     }
+    int min_river_tiles=0;
+    bool whole() const {return backend==Backend::device;}
+    bool fused() const {return whole() || backend==Backend::resident;}
+    bool gpu_rivers() const {return backend==Backend::rivers || backend==Backend::pipeline || fused();}
+    bool gpu_candidates() const {
+        return fused() || ((backend==Backend::candidates || backend==Backend::pipeline) && options.script!=Script::mirror);
+    }
     void validate() const;
 };
 
@@ -47,7 +54,10 @@ struct ScanStats {
     int matched = 0, gpu_maps = 0;
     std::array<int,std::size(World::stages)> rejected{};
     std::string fallback;
-    int terrain_maps=0, gpu_rejected=0;
+    int terrain_maps=0, gpu_rejected=0, device_maps=0;
+    int river_maps=0, candidate_maps=0, river_rejected=0, candidate_rejected=0;
+    int feature_maps=0,placement_maps=0,placement_rejected=0;
+    std::uint64_t post_upload=0, post_readback=0;
     std::uint64_t upload_bytes=0, readback_bytes=0;
 };
 

@@ -1,0 +1,3 @@
+map,size,first,count,threads,batch,requested,actual,seconds,rate,matched,rejected,gpu_maps,device_maps,upload,readback,sha256
+pangaea,tiny,610000,4097,16,256,ridges,ridges,0.7317579999798909,5598.845520120843,434,"{""rejected_wonders"": 3663}",4097,0,0,0,ab6bb8e7c5fe29291888534d8d2a8ceab473acb62149cbff4436878b2f3b2977
+pangaea,duel,610000,4097,16,256,ridges,ridges,0.5225096000358462,7841.00426043642,313,"{""rejected_wonders"": 3784}",4097,0,0,0,44fb87a75d93cba355eb3d452c6cb60953d69ce8a1586ce02ae40ddf8ea8dc2f

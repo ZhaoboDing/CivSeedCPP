@@ -79,7 +79,7 @@ TerrainSeed resolve(Random& rng,const MapOptions& options,int& temp,int& world_a
     int count=9*multiplier*(quarter<12 ? 3 : quarter>12 ? 6 : 4)/4;
     return {rng.state(),unsigned(temp),unsigned(water),unsigned(size.width),unsigned(size.height),
             unsigned(minimum),unsigned(kind),unsigned(quarter),unsigned(offset+16),unsigned(count),
-            unsigned(extra),unsigned(ratio),unsigned(blend),unsigned(weight),unsigned(grain),0};
+            unsigned(extra),unsigned(ratio),unsigned(blend),unsigned(weight),unsigned(grain),unsigned(world_age)};
 }
 }
 TerrainSeed BatchItem::terrain_seed(const Search& q,std::uint32_t seed,int minimum) {
@@ -91,7 +91,7 @@ TerrainSeed BatchItem::terrain_seed(const Search& q,std::uint32_t seed,int minim
     LakesPrefix p(seed,static_cast<std::uint32_t>(q.game_seed),nullptr,q.options);
     p.resolve_options();
     return {p.rng().map.state(),unsigned(p.temperature()),unsigned(p.water_shift()+4),
-            unsigned(p.width),unsigned(p.height),unsigned(minimum),0,4,16,13,5,11,10,5,0,0};
+            unsigned(p.width),unsigned(p.height),unsigned(minimum),0,4,16,13,5,11,10,5,0,unsigned(p.age())};
 }
 
 World BatchItem::restore_plots(const Search& q,std::uint32_t seed,const std::uint8_t* data,std::uint32_t draws) {
@@ -146,6 +146,145 @@ void BatchItem::restore_base(World& w,const std::uint8_t* data,std::uint32_t dra
     }
     skip(w.rng.map,draws&65535u);
     w.rng.map.set_stage("coasts");
+    ++w.step_;
+}
+
+// Rebuild CPU checkpoints only for maps that survived final GPU placement.
+// First word counts volcano RNG calls. Each tile stores its continent + 1
+// and two bits for flat land, hills, mountains or a volcano.
+void BatchItem::restore_geology(World& w,std::span<const std::uint32_t> row,int stage) {
+    if (row.size()!=(w.options_.script==Script::mirror ? 1u : 1+unsigned(w.N)/4)) throw std::runtime_error("invalid GPU geology row");
+    if (stage==2) w.recalculate();
+    if (w.options_.script!=Script::mirror) {
+        for (int i=0;i<w.N;++i) {
+            int v=(row[1+i/4]>>(8*(i%4)))&255;
+            if (stage==2) w.continent[i]=(v>>2)-1;
+            else if (!w.water(i)) {
+                w.terrain[i]=w.terrain[i]/3*3+std::min(2,v&3);
+                if ((v&3)==3) w.feature[i]=World::volcano;
+            }
+        }
+        w.rng.map.set_stage(World::stages[stage]);
+        skip(w.rng.map,stage==2 ? 43u : row[0]);
+    }
+    ++w.step_;
+}
+
+void BatchItem::pack_post(const World& w,bool rivers,std::uint32_t* dst,int saved) {
+    if (rivers) {
+        // Volcanoes change relief, never the water mask. River area sizes
+        // are computed on the device, so rejected maps need no CPU reflood.
+        *dst++=w.rng.map.state();
+        *dst++=saved;
+        for (int i=0;i<w.N;i+=8) {
+            unsigned word=0;
+            for (int k=0;k<8 && i+k<w.N;++k) {
+                int j=i+k;
+                unsigned edit=w.terrain[j]%3 | (unsigned(w.lake(j) || w.feature[j]==World::volcano)<<2)
+                              | (unsigned(w.plots[j]==World::mountain)<<3);
+                word|=edit<<(4*k);
+            }
+            *dst++=word;
+        }
+    } else if (saved>=0) {
+        *dst++=saved;
+        for (int i=0;i<w.N;i+=4) {
+            unsigned word=0;
+            for (int k=0;k<4;++k) {
+                int j=i+k;
+                unsigned edit=unsigned(w.feature[j]+1)|(unsigned(w.lake(j))<<6)
+                              |(unsigned(w.terrain[j]==World::coast)<<7);
+                word|=edit<<(8*k);
+            }
+            *dst++=word;
+        }
+    } else {
+        auto tile=[&](int i) {
+            return unsigned(w.terrain[i])|(unsigned(w.feature[i]+1)<<5)|(unsigned(w.lake(i))<<11)
+                   |(unsigned(w.water_size[i]>=10)<<12)|(unsigned(w.river[0][i])<<13)
+                   |(unsigned(w.river[1][i])<<14)|(unsigned(w.river[2][i])<<15);
+        };
+        for (int i=0;i<w.N;i+=2) *dst++=tile(i)|(tile(i+1)<<16);
+    }
+}
+
+void BatchItem::restore_rivers(World& w,std::span<const std::uint32_t> strokes,std::uint32_t draws) {
+    w.recalculate();
+    w.rng.map.set_stage("rivers");
+    skip(w.rng.map,draws);
+    for (auto stroke:strokes) {
+        int i=stroke&8191,dir=(stroke>>13)&7,edge=dir%3;
+        unsigned channel=stroke>>16;
+        if (i>=w.N || dir>=6) throw std::runtime_error("invalid GPU river stroke");
+        if (!w.river[edge][i]) ++w.region(i).rivers;
+        w.river[edge][i]=1;
+        w.flow[edge][i]=dir;
+        if (w.channels.size()<=channel) w.channels.resize(channel+1);
+        w.channels[channel].emplace_back(i,w.adj(i,edge+1));
+    }
+    ++w.step_;
+}
+
+// Replay compact edits at their exact checkpoints. The GPU has already
+// consumed the ordered RNG draws. No candidate search or scoring is repeated.
+void BatchItem::restore_resident(World& w,std::span<const std::uint32_t> row,int stage) {
+    const bool mirror=w.options_.script==Script::mirror;
+    if (stage==4) {
+        if (row.size()<8 || row[1]>unsigned(3*w.N) || row[7]>28 ||
+            row.size()!=8+row[1]+w.N/4+row[7]+(mirror ? w.N/8 : 0))
+            throw std::runtime_error("invalid GPU resident row");
+        restore_rivers(w,row.subspan(8,row[1]),row[0]);
+        return;
+    }
+    const auto tiles=row.subspan(8+row[1],w.N/4);
+    auto edit=[&](int i){return (tiles[i/4]>>(8*(i%4)))&255;};
+    w.rng.map.set_stage(World::stages[stage]);
+    if (stage==5) {
+        bool changed=false;
+        for (int i=0;i<w.N;++i) if (edit(i)&64) {
+            w.terrain[i]=World::coast;
+            changed=true;
+        }
+        if (mirror) {
+            auto edges=row.subspan(8+row[1]+w.N/4,w.N/8);
+            for (int i=0;i<w.N;++i) for (int e=0;e<3;++e)
+                w.river[e][i]=(edges[i/8]>>(4*(i%8)+e))&1;
+        }
+        skip(w.rng.map,row[2]);
+        if (changed) w.recalculate();
+    } else if (stage==6) {
+        for (int i=0;i<w.N;++i) {
+            w.feature[i]=int(edit(i)&63)-1;
+            if (w.feature[i]==World::jungle) w.terrain[i]=World::plains+w.is_hill(i);
+        }
+        skip(w.rng.map,row[3]);
+        w.vegetation_land=int(row[4]);
+        w.oasis_percent_=int(row[5]);
+    } else if (stage==(mirror ? 7 : 8)) {
+        if (mirror) {
+            w.rng.map.set_stage("wonders");
+            for (int x:{w.W/2-1,w.W/2}) for (int y:{w.H/2-1,w.H/2}) w.feature[w.cell(x,y)]=-1;
+        }
+        skip(w.rng.map,row[6]);
+        for (auto v:row.last(row[7])) {
+            int i=v&8191,id=(v>>13)&63;
+            if (i>=w.N || !World::wonder(id)) throw std::runtime_error("invalid GPU wonder edit");
+            w.feature[i]=id;
+            if (World::wonder_lake(id)) {
+                if (!w.water(i)) for (int d=0;d<6;++d) {
+                    int j=w.adj(i,d);
+                    if (j>=0) w.cliff[(d+2)%3][d>=1 && d<=3 ? i : j]=0;
+                }
+                w.terrain[i]=World::coast;
+            }
+            if (v&(1u<<19)) for (int d=0;d<6;++d) {
+                int j=w.adj(i,d);
+                if (j>=0 && w.water(j)) w.cliff[(d+2)%3][d>=1 && d<=3 ? i : j]=1;
+            }
+            if (!w.water(i)) w.terrain[i]-=w.terrain[i]%3;
+        }
+        if (mirror) w.add_cliffs();
+    } else throw std::logic_error("invalid GPU resident checkpoint");
     ++w.step_;
 }
 

@@ -8,7 +8,16 @@ void World::recalculate() {
     areas.clear();
     area.assign(N,-1);
     Grid queue;
+    queue.reserve(N);
     Grid sizes(N,0);
+    // Passability and water are stable for this flood fill. Evaluate each
+    // tile once, including ice and blocking wonders.
+    std::vector<unsigned char> kind(N);
+    bool split_water=false;
+    for (int i=0;i<N;++i) {
+        kind[i]=2*int(water(i))+int(impassable(i));
+        split_water|=feature[i]==ice || wonder(feature[i]);
+    }
     for (int i = 0; i < N; ++i) {
         if (area[i] >= 0) continue;
         int slot = static_cast<int>(areas.size());
@@ -22,7 +31,7 @@ void World::recalculate() {
             // Coast counts see the previous water-body sizes.
             if (terrain[p]%3 == 0 && coastal(p,10)) group.flat_coast = true;
             for (int j : neighbors(p)) {
-                if (j < 0 || area[j] >= 0 || water(j) != group.water || impassable(j) != impassable(i))
+                if (j < 0 || area[j] >= 0 || kind[j]!=kind[i])
                     continue;
                 area[j] = id;
                 queue.push_back(j);
@@ -33,7 +42,7 @@ void World::recalculate() {
         if (group.water) for (int j : queue) sizes[j] = group.size;
     }
     // Ice and impassable wonders split areas but do not split bodies of water.
-    if (std::any_of(feature.begin(),feature.end(),[](int f){return f==ice || wonder(f);})) {
+    if (split_water) {
         sizes.assign(N,0);
         for (int i=0;i<N;++i) if (water(i) && !sizes[i]) {
             queue.assign(1,i);
@@ -108,16 +117,23 @@ void World::stamp_continents() {
     for (int k = 0; k < cores; ++k) {
         int slot = ids[k];
         const int parts = divisions[k];
-        Grid g = grid(), seeds;
+        Grid g,seeds;
         auto matches = [&](int i) { return (area[i]&65535) == slot; };
         if (parts > 1) {
+            g.assign(N,outside);
             for (int i = 0; i < N; ++i)
                 if (matches(i) || (!water(i) && this->count(i,matches) >= 5)) g[i] = unclaimed;
             // Farthest point from the boundary and all previously chosen seeds.
+            Grid q,tmp;
+            q.reserve(N+parts);
+            for (int i=0;i<N;++i)
+                if (g[i]==unclaimed && edge(*this,g,i)) q.push_back(i);
+            // The boundary is fixed. Preserve its order ahead of the growing
+            // seed suffix, including duplicate seeds on a thin landmass.
+            const auto edges=q.size();
             while (static_cast<int>(seeds.size()) < parts) {
-                Grid tmp = g, q;
-                for (int i = 0; i < N; ++i)
-                    if (g[i] == unclaimed && edge(*this,g,i)) q.push_back(i);
+                tmp=g;
+                q.resize(edges);
                 q.insert(q.end(),seeds.begin(),seeds.end());
                 if (q.empty()) break;
                 for (int i : q) tmp[i] = 0;
@@ -138,27 +154,38 @@ void World::stamp_continents() {
     }
 
     // A small disconnected land area takes a single label at its axial centroid.
-    Grid labels = continent, queue;
-    for (int i = 0; i < N; ++i) if (impassable(i)) labels[i] = outside;
-    for (int k = 0; k < regions; ++k)
-        for (int i = 0; i < N; ++i)
-            if (labels[i] == types[k] && edge(*this,labels,i)) queue.push_back(i);
-    spread(*this,labels,queue,outside);
-    for (std::size_t k = std::max(count,1); k < ids.size(); ++k) {
-        int slot = ids[k];
-        if (areas[slot].mountains) continue;
-        int q = 0, r = 0, n = areas[slot].size;
-        Grid members;
-        for (int i = 0; i < N; ++i) if ((area[i]&65535) == slot) {
-            q += axial_x(i);
-            r += i/W;
-            members.push_back(i);
-        }
-        int center=cell(q/n+(r/n)/2,r/n);
-        int id=center<0 ? outside : labels[center];
-        for (int i : members) if (continent[i] < 0) continent[i] = id;
+    struct Centroid { int q=0,r=0,label=outside; bool small=false; };
+    std::vector<Centroid> centers(areas.size());
+    bool has_islands=false;
+    for (std::size_t k=cores;k<ids.size();++k) if (!areas[ids[k]].mountains) {
+        centers[ids[k]].small=true;
+        has_islands=true;
     }
-    labels = continent;
+    Grid labels=continent,queue;
+    queue.reserve(N);
+    if (has_islands) {
+        // Accumulate every island at once. Truncate signed axial coordinates
+        // exactly as in the scalar per-area calculation.
+        for (int i=0;i<N;++i) {
+            if (impassable(i)) labels[i]=outside;
+            auto& c=centers[area[i]&65535];
+            if (c.small) { c.q+=axial_x(i); c.r+=i/W; }
+        }
+        for (int k=0;k<regions;++k)
+            for (int i=0;i<N;++i)
+                if (labels[i]==types[k] && edge(*this,labels,i)) queue.push_back(i);
+        spread(*this,labels,queue,outside);
+        for (std::size_t k=cores;k<ids.size();++k) {
+            auto& c=centers[ids[k]];
+            if (!c.small) continue;
+            int n=areas[ids[k]].size;
+            int center=cell(c.q/n+(c.r/n)/2,c.r/n);
+            if (center>=0) c.label=labels[center];
+        }
+        for (int i=0;i<N;++i)
+            if (continent[i]<0) continent[i]=centers[area[i]&65535].label;
+        labels=continent;
+    }
     queue.clear();
     for (int i = 0; i < N; ++i)
         if (labels[i] >= 0 && edge(*this,labels,i)) queue.push_back(i);
@@ -226,10 +253,44 @@ Grid table_order(const Grid& keys) {
 
 void World::add_volcanoes() {
     rng.map.set_stage("volcanoes");
-    Grid boundary = grid(), placed, ids;
+    Grid boundary(N,4),ids;
+    // Four extra rows/columns on each side remove all wrapping and clipping
+    // from the ring tests. Zero is water or outside, one is unlabelled land.
+    const int pitch=W+8;
+    std::vector<unsigned char> padded(pitch*(H+8)),blocked(N);
+    auto pos=[&](int i){return i+8*(i/W)+4*pitch+4;};
+    for (int y=0;y<H;++y) {
+        auto row=padded.data()+(y+4)*pitch+4;
+        for (int x=0;x<W;++x) {
+            int i=y*W+x;
+            row[x]=water(i) ? 0 : continent[i]+2;
+        }
+        if (wraps) for (int j=0;j<4;++j) {
+            row[j-4]=row[W+j-4];
+            row[W+j]=row[j];
+        }
+    }
+    // Concentric axial rings, selected by row parity.
+    int offsets[2][36];
+    for (int y=0;y<2;++y) {
+        int k=0;
+        for (int d=1;d<=3;++d)
+            for (int r=-d;r<=d;++r) for (int q=-d;q<=d;++q)
+                if (norm(q,r)==d) offsets[y][k++]=r*pitch+q+(y+4+r)/2-2;
+    }
+    auto border=[&](int i) {
+        auto p=padded.data()+pos(i);
+        if (*p<2) return 4;
+        auto off=offsets[(i/W)&1];
+        for (int k=0;k<36;++k) {
+            auto v=p[off[k]];
+            if (v && v!=*p) return k<6 ? 1 : k<18 ? 2 : 3;
+        }
+        return 4;
+    };
     int lands = 0, borders = 0;
     for (int i = 0; i < N; ++i) {
-        boundary[i] = boundary_distance(i);
+        boundary[i] = border(i);
         if (boundary[i] <= 3) ++borders;
         if (plots[i] != ocean) ++lands;
         if (continent[i] >= 0 && std::find(ids.begin(),ids.end(),continent[i]) == ids.end())
@@ -245,13 +306,23 @@ void World::add_volcanoes() {
     constexpr int peaks[] = {0,42,24,6}, slopes[] = {0,50,40,30};
     constexpr std::string_view labels[] = {"","Volcano on boundary","Volcano 1 from boundary",
                                            "Volcano 2 from boundary"};
-    auto near = [&](int i, int radius) {
-        return std::any_of(placed.begin(),placed.end(),[&](int j){ return distance(i,j) <= radius; });
+    int placed=0;
+    auto place=[&](int i) {
+        feature[i]=volcano;
+        ++placed;
+        // Mark the exclusion disks once instead of scanning all earlier
+        // volcanoes at every tile. The second pass also excludes ring four.
+        for (int q=-4;q<=4;++q) for (int r=-4;r<=4;++r) {
+            int d=norm(q,r);
+            if (d>4) continue;
+            int j=offset(i,q,r);
+            if (j>=0) blocked[j]|=d<=3 ? 3 : 1;
+        }
     };
     std::array<Grid,43> lonely;
     int total = 0;
     columns([&](int i) {
-        if (plots[i] == ocean || near(i,3)) return;
+        if (plots[i] == ocean || (blocked[i]&2)) return;
         int n = count(i,[&](int j){ return is_mountain(j); });
         if (n == 6) return;
         int d = boundary[i];
@@ -265,8 +336,7 @@ void World::add_volcanoes() {
         int base = terrain[i] / 3 * 3;
         if (rng.map.get(bounds[d],labels[d]) == 0) {
             terrain[i] = base+2;
-            feature[i] = volcano;
-            placed.push_back(i);
+            place(i);
         } else if (rng.map.get(100,"Mountain near boundary") <
                    peaks[d]/(primal && any(i,[&](int j){return feature[j]==volcano;}) ? 2 : 1)) {
             terrain[i] = base+2;
@@ -275,7 +345,7 @@ void World::add_volcanoes() {
         }
     });
     // Megadisasters changes only the second pass, after boundary RNG and terrain edits.
-    const double remaining = (options_.apocalypse && !primal ? 2*desired + 2 : desired) - placed.size();
+    const double remaining = (options_.apocalypse && !primal ? 2*desired + 2 : desired) - placed;
     if (remaining <= 0 || !total) return;
     for (int id : ids) {
         Grid& candidates = lonely[id];
@@ -283,9 +353,8 @@ void World::add_volcanoes() {
         shuffle(candidates);
         int added = 0;
         for (int i : candidates) {
-            if (near(i,4)) continue;
-            feature[i] = volcano;
-            placed.push_back(i);
+            if (blocked[i]) continue;
+            place(i);
             if (++added >= quota) break;
         }
     }

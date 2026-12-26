@@ -226,7 +226,7 @@ int main(int argc, char** argv) try {
                      "    secret-societies,apocalypse,zombies,dramatic-ages,heroes\n"
                      "Legacy spelling: --resource-set standard|ley-lines\n"
                      "Final maps: [--detail basic|mapdump] (basic by default)\n"
-                     "Scan options: --backend cpu|gpu|auto|terrain|ridges --batch-size 1..512 --stats\n"
+                     "Scan options: --backend cpu|gpu|auto|terrain|ridges|rivers|candidates|pipeline|resident|device --batch-size 1..512 --stats\n"
                      "    --wonder paititi|ID|none --min-land N --min-hills N --min-mountains N\n"
                      "    --min-terrain ID=N --min-river-tiles N --min-resource ID=N\n"
                      "Scans emit CSV (default Paititi). scan-games varies the game seed on one map.\n"
@@ -284,7 +284,12 @@ int main(int argc, char** argv) try {
             else if (key=="auto") query.backend=Backend::automatic;
             else if (key=="terrain") query.backend=Backend::terrain;
             else if (key=="ridges") query.backend=Backend::ridges;
-            else throw std::invalid_argument("expected cpu, gpu, auto, terrain or ridges");
+            else if (key=="rivers") query.backend=Backend::rivers;
+            else if (key=="candidates") query.backend=Backend::candidates;
+            else if (key=="device") query.backend=Backend::device;
+            else if (key=="resident") query.backend=Backend::resident;
+            else if (key=="pipeline") query.backend=Backend::pipeline;
+            else throw std::invalid_argument("expected cpu, gpu, auto, terrain, ridges, rivers, candidates, pipeline, resident or device");
         }
         else if (opt == "--batch-size" && scan) query.batch_size=nonnegative(arg_value);
         else if (opt == "--wonder" && scan) {
@@ -302,14 +307,8 @@ int main(int argc, char** argv) try {
             if (id>World::deep) throw std::invalid_argument("invalid terrain ID");
             query.min_terrain[id]=std::max(query.min_terrain[id],nonnegative(arg.substr(sep+1)));
         }
-        else if (opt == "--min-river-tiles" && scan) {
-            int n=nonnegative(arg_value);
-            query.filters.push_back({"rivers",[n](const World& w) {
-                int count=0;
-                for (int j=0;j<w.N && count<n;++j) count+=w.on_river(j);
-                return count>=n;
-            }});
-        }
+        else if (opt == "--min-river-tiles" && scan)
+            query.min_river_tiles=std::max(query.min_river_tiles,nonnegative(arg_value));
         else if (opt == "--min-resource" && scan) {
             std::string_view arg(arg_value);
             auto sep=arg.find('=');
@@ -427,6 +426,14 @@ int main(int argc, char** argv) try {
             if (stats.terrain_maps) std::cerr << " terrain_maps=" << stats.terrain_maps
                 << " gpu_rejected=" << stats.gpu_rejected << " upload_bytes=" << stats.upload_bytes
                 << " readback_bytes=" << stats.readback_bytes;
+            if (stats.device_maps) std::cerr << " device_maps=" << stats.device_maps;
+            if (query.gpu_rivers() || query.gpu_candidates() || stats.device_maps)
+                std::cerr << " river_maps=" << stats.river_maps << " candidate_maps=" << stats.candidate_maps
+                          << " river_rejected=" << stats.river_rejected << " candidate_rejected=" << stats.candidate_rejected
+                          << " post_upload=" << stats.post_upload << " post_readback=" << stats.post_readback;
+            if (query.fused() || stats.device_maps)
+                std::cerr << " feature_maps=" << stats.feature_maps << " placement_maps=" << stats.placement_maps
+                          << " placement_rejected=" << stats.placement_rejected;
             for (std::size_t i=0;i<stats.rejected.size();++i)
                 if (stats.rejected[i]) std::cerr << " rejected_" << World::stages[i] << '=' << stats.rejected[i];
             std::cerr << '\n';

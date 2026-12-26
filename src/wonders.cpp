@@ -1,4 +1,4 @@
-#include "civseed/world.hpp"
+#include "batch.hpp"
 #include "civseed/order.hpp"
 #include <bit>
 
@@ -182,13 +182,34 @@ bool World::impassable(int i) const {
     return is_mountain(i) || f == ice;
 }
 
-void World::add_wonders() {
-    rng.map.set_stage("wonders");
-    Wonders placement{*this,{},grid(0)};
+// Export the same terrain masks and ordered rules used by CPU placement.
+// Each mask uses two words. Six words per rule follow the twenty masks.
+std::vector<std::uint32_t> detail::wonder_rules() {
+    static_assert(std::size(rules)==34 && World::deep==16);
+    std::vector<std::uint32_t> table;
+    auto mask=[&](Mask v){table.push_back(std::uint32_t(v));table.push_back(std::uint32_t(v>>32));};
+    for (auto v:by_terrain) mask(v);
+    mask(on_lake);mask(near_coast);mask(ice_sensitive);
+    for (auto& r:rules) {
+        for (int v:{r.id,r.size,int(r.shape),r.avoid,r.require,r.adjacent_feature+1}) table.push_back(v);
+    }
+    return table;
+}
+
+void World::add_wonders() { place_wonders({}); }
+
+void detail::BatchItem::restore_wonders(World& w,std::span<const std::uint32_t> packed) {
+    w.place_wonders(packed);
+    ++w.step_;
+}
+
+static Grid ice_mask(World& w) {
+    int N=w.N;
+    Grid near_ice(N);
     // The ice exclusion radius is identical for all four water wonders.
     Grid queue;
-    for (int i=0; i<N; ++i) if (feature[i]==ice) {
-        placement.near_ice[i]=1;
+    for (int i=0; i<N; ++i) if (w.feature[i]==World::ice) {
+        near_ice[i]=1;
         queue.push_back(i);
     }
     std::size_t head=0;
@@ -196,13 +217,54 @@ void World::add_wonders() {
         const auto end=queue.size();
         while (head<end) {
             int i=queue[head++];
-            for (int j : neighbors(i)) if (j>=0 && !placement.near_ice[j]) {
-                placement.near_ice[j]=1;
+            for (int j : w.neighbors(i)) if (j>=0 && !near_ice[j]) {
+                near_ice[j]=1;
                 queue.push_back(j);
             }
         }
     }
+    return near_ice;
+}
+
+detail::WonderCandidates detail::wonder_candidates(World& w,std::span<const std::uint32_t> packed,Grid& near_ice) {
+    const int W=w.W,H=w.H,N=w.N;
+    WonderCandidates candidates;
+    Wonders placement{w,{},{}};
+    if (!packed.empty()) {
+        const int stride=(W+31)/32;
+        if (packed.size()<std::size_t(stride*H) || (packed.size()-stride*H)%2)
+            throw std::runtime_error("invalid GPU candidate row");
+        placement.near_ice.resize(N);
+        for (int i=0;i<N;++i)
+            placement.near_ice[i]=(packed[i/W*stride+(i%W)/32]>>((i%W)%32))&1;
+        for (std::size_t p=stride*H;p<packed.size();p+=2) {
+            int i=packed[p]&8191;
+            Mask mask=(Mask(packed[p]>>13)<<32)|packed[p+1];
+            if (i>=N || (mask>>std::size(rules))) throw std::runtime_error("invalid GPU candidate");
+            for (;mask;mask&=mask-1) candidates[std::countr_zero(mask)].push_back(i);
+        }
+    } else {
+        placement.near_ice=ice_mask(w);
+        std::vector<std::uint8_t> rivers(N);
+        std::vector<Mask> masks(N);
+        for (int i=0;i<N;++i) rivers[i]=w.on_river(i);
+        for (int i=0;i<N;++i) masks[i]=placement.allowed(i,~Mask{0},false,rivers.data());
+        // Tile-major traversal keeps each rule's candidates in the original order.
+        for (int i=0;i<N;++i) for (Mask left=masks[i];left;left&=left-1) {
+            int k=std::countr_zero(left);
+            auto ok=[&](int j){return j>=0 && (masks[j] & (Mask{1}<<k));};
+            if (!placement.shape(i,rules[k],ok).empty()) candidates[k].push_back(i);
+        }
+    }
+    near_ice=std::move(placement.near_ice);
+    return candidates;
+}
+
+void World::place_wonders(std::span<const std::uint32_t> packed) {
+    rng.map.set_stage("wonders");
+    Wonders placement{*this,{},{}};
     if (options_.script==Script::mirror) {
+        placement.near_ice=ice_mask(*this);
         std::vector<std::pair<int,const Rule*>> choices;
         for (int x : {W/2-1,W/2}) for (int y : {H/2-1,H/2}) {
             int i=cell(x,y);
@@ -216,17 +278,8 @@ void World::add_wonders() {
         }
         return;
     }
-    std::array<Grid,std::size(rules)> candidates;
-    std::vector<std::uint8_t> rivers(N);
-    std::vector<Mask> masks(N);
-    for (int i=0;i<N;++i) rivers[i]=on_river(i);
-    for (int i=0;i<N;++i) masks[i]=placement.allowed(i,~Mask{0},false,rivers.data());
-    // Tile-major traversal keeps each rule's candidates in the original order.
-    for (int i=0;i<N;++i) for (Mask left=masks[i];left;left&=left-1) {
-        int k=std::countr_zero(left);
-        auto ok=[&](int j){return j>=0 && (masks[j] & (Mask{1}<<k));};
-        if (!placement.shape(i,rules[k],ok).empty()) candidates[k].push_back(i);
-    }
+    auto candidates=detail::wonder_candidates(*this,packed,placement.near_ice);
+    // Placement rechecks the live world after each earlier wonder.
     std::vector<Ranked> choices;
     for (int k = 0; k < static_cast<int>(std::size(rules)); ++k) {
         if (!candidates[k].empty())

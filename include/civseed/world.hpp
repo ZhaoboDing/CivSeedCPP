@@ -149,6 +149,7 @@ private:
     friend struct detail::BatchItem;
     friend struct detail::StartCache;
     bool advance_impl(detail::StartCache*);
+    void place_wonders(std::span<const std::uint32_t> packed);
     void assign_starts_impl(detail::StartCache*);
     World(const LakesPrefix& prefix, Roster resolved, ResourceSet resources, bool defer_plots=false);
     World(std::uint32_t seed, std::uint32_t game, const PlayerSetup&, Trace*, ResourceSet, MapOptions,

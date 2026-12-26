@@ -823,37 +823,29 @@ void cutRift(int W,int H,inout uint state) {
     tmp[H-1]=asuint(x-1);tmp[128+H-1]=asuint(x+1);
     sx=asuint(2*signX);
 }
-void moveBanks(uint t,int W,int H) {
-    int dy=asint(sx);
-    // Rows on one bank move in a single direction. Read an entire bank
-    // before writing, then take the second bank from that updated grid.
-    [unroll] for (int side=-1;side<=1;side+=2) {
-        int first=0,last=-1,row=0;
-        if (t<uint(H)) {
-            row=int(t)+dy*side;
-            if (row>=0 && row<H) {
-                first=side<0 ? 3 : asint(tmp[128+row]);
-                last=side<0 ? asint(tmp[row]) : W-4;
-            }
-        }
-        // One lane per destination row, with a row snapshot in the plot UAV.
-        for (int x=first;x<=last;++x)
-            plots[sy+wrapCell(x+3*side,t,W)]=cells[wrapCell(x,row,W)];
-        AllMemoryBarrierWithGroupSync();
-        for (int x=first;x<=last;++x) {
-            uint i=wrapCell(x+3*side,t,W);
-            cells[i]=plots[sy+i];
-        }
-        AllMemoryBarrierWithGroupSync();
+// Invert the two bank copies. Each destination tile reads the unchanged
+// snapshot, following the right bank back through the earlier left copy.
+// This avoids two whole-map UAV round trips. The final gap can wrap.
+uint bankTile(uint i,int W,int H) {
+    if (!i) return cells[0];
+    int y=int(i-1)/W,x=int(i-1)%W,dy=asint(sx);
+    int l=y-dy,r=y+dy;
+    bool left=l>=0 && l<H,right=r>=0 && r<H;
+    int first=!left ? 0 : !right ? asint(tmp[128+y]) : asint(tmp[clamp(l,0,H-1)])-2;
+    int last=!right ? W-1 : !left ? asint(tmp[y]) : asint(tmp[128+clamp(r,0,H-1)])+2;
+    if ((x>=first && x<=last) || (x-W>=first && x-W<=last) ||
+        (x+W>=first && x+W<=last)) return 3;
+    if (right && x-3>=asint(tmp[128+clamp(r,0,H-1)])) {
+        x-=3;
+        y=r;
+        l=y-dy;
+        left=true;
     }
-    if (t<uint(H)) {
-        int l=int(t)-dy,r=int(t)+dy;
-        bool left=l>=0 && l<H,right=r>=0 && r<H;
-        int first=!left ? 0 : !right ? asint(tmp[128+t]) : asint(tmp[clamp(l,0,H-1)])-2;
-        int last=!right ? W-1 : !left ? asint(tmp[t]) : asint(tmp[128+clamp(r,0,H-1)])+2;
-        for (int x=first;x<=last;++x) cells[wrapCell(x,t,W)]=3;
+    if (left && x+3<=asint(tmp[clamp(l,0,H-1)])) {
+        x+=3;
+        y=l;
     }
-    GroupMemoryBarrierWithGroupSync();
+    return cells[y*W+x+1];
 }
 
 // A dispatch handles one attempt per active seed. Only failed attempts
@@ -926,6 +918,36 @@ void landmass(uint3 g:SV_GroupID,uint t:SV_GroupIndex) {
         plots[p+i]=dry ? 2 : 3;
     }
     AllMemoryBarrierWithGroupSync();
+    // Classify the polar strip in column order. Each column owns a
+    // contiguous slice of RNG draws, even when previous rows were water.
+    bool strip=riftWalk && scriptID!=SHUFFLE;
+    uint span=2*(polar/2),dryRows=0;
+    if (strip && t<W) {
+        for (uint k=0;k<span;++k) {
+            uint y=k<polar/2 ? polar+1+k : H-1-polar-span+k;
+            if (plots[p+t+y*W]==2) dryRows|=1u<<k;
+        }
+        tmp[t]=countbits(dryRows);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (!t && strip) {
+        sy=state;
+        uint n=0;
+        [loop] for (uint x=0;x<W;++x) {
+            uint v=tmp[x];tmp[x]=n;n+=v;
+        }
+        calls+=n;
+        state=jump(state,n);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (dryRows) {
+        uint local=jump(sy,tmp[t]);
+        [loop] while (dryRows) {
+            uint k=firstbitlow(dryRows),y=k<polar/2 ? polar+1+k : H-1-polar-span+k;
+            dryRows&=dryRows-1;
+            if (get(local,min(y,H-1-y)-polar+1)) plots[p+t+y*W]=3;
+        }
+    }
     if (!t) {
         if (tilted) {
             // Only the annulus around the pole can consume a draw.
@@ -938,19 +960,8 @@ void landmass(uint3 g:SV_GroupID,uint t:SV_GroupIndex) {
                         if (get(state,d-polar+1)) plots[p+i]=3;
                     }
                 }
-        } else if (riftWalk && scriptID!=SHUFFLE) {
-            [loop] for (uint x=0;x<W;++x) {
-                for (uint k=0;k<2*(polar/2);++k) {
-                    uint y=k<polar/2 ? polar+1+k : H-1-polar-2*(polar/2)+k;
-                    uint i=p+x+y*W;
-                    if (plots[i]==2) {
-                        ++calls;
-                        if (get(state,min(y,H-1-y)-polar+1)) plots[i]=3;
-                    }
-                }
-            }
         }
-        total=0;sx=0;sy=p;
+        total=0;sx=0;
     }
     AllMemoryBarrierWithGroupSync();
     // Union both land and water. The largest land component decides
@@ -1023,21 +1034,23 @@ void landmass(uint3 g:SV_GroupID,uint t:SV_GroupIndex) {
         total=0;
     }
     GroupMemoryBarrierWithGroupSync();
-    moveBanks(t,W,riftWalk ? H : 0);
+    // A rejected attempt carries only its RNG, water sizes and the
+    // one-based extra slot into the next attempt.
     land=0;
-    for (uint i=t;i<=N;i+=256) {
+    for (uint i=t;i<=N && accept;i+=256) {
+        uint v=riftWalk ? bankTile(i,W,H) : cells[i];
         if (kind==PLATES) {
             plots[p+i]=i ? 3 : 4;
             plots[p+7000+i]=0;
         } else if (earlyRelief(kind)) plots[p+i]=i ? cells[max(1u,i)-1] : 4;
-        else plots[p+i]=cells[i];
-        if (i<N && cells[i]!=3) ++land;
+        else plots[p+i]=v;
+        if (i<N && v!=3) ++land;
     }
     InterlockedAdd(total,land);
     GroupMemoryBarrierWithGroupSync();
     if (!t) {
         aux[b+330]=kind==PLATES ? seeds[16*m] : state;
-        aux[b+331]=kind==PLATES ? 0 : calls;aux[b+335]=cells[N];
+        aux[b+331]=kind==PLATES ? 0 : calls;aux[b+335]=riftWalk ? bankTile(N,W,H) : cells[N];
         uint id=0;
         if (blocks[15]) id=0xffffffff;
         else if (!accept) {
