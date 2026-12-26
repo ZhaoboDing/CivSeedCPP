@@ -1,5 +1,6 @@
 #include "batch.hpp"
 #include "regions.hpp"
+#include "region_filter.hpp"
 #include <atomic>
 #include <exception>
 #include <condition_variable>
@@ -84,9 +85,18 @@ int stage_index(std::string_view name) {
     return int(it-World::stages);
 }
 
+struct Rerolls {
+    World base;
+    Grid tiles;
+    detail::StartCache cache;
+    Rerolls(World&& w,Grid&& t):base(std::move(w)),tiles(std::move(t)) {}
+};
+
 struct Result {
     std::optional<Hit> hit;
     int rejected=0;
+    std::unique_ptr<Rerolls> rerolls{};
+    bool pool=false;
 };
 
 #ifdef CIVSEED_TERRAIN_GPU
@@ -95,6 +105,7 @@ struct Result {
 Backend measured_backend(const Search& q) {
     const auto script=q.options.script;
     const auto size=q.options.size;
+    if (q.min_horses || q.min_iron || !q.regions.empty() || q.games>1) return Backend::device;
     if (q.threads<16 || q.wonder<0 || q.has_terrain_filter() || q.min_river_tiles || !q.filters.empty())
         return Backend::device;
     if (script==Script::highlands && size<=MapSize::tiny &&
@@ -111,9 +122,10 @@ Backend measured_backend(const Search& q) {
 
 struct Plan {
     const Search& q;
+    detail::RegionChecks region{q};
     std::array<std::vector<const StageFilter*>,std::size(World::stages)> filters;
     int checkpoint=stage_index("resources");
-    const int wonders=stage_index("wonders"), starts=stage_index("starts");
+    const int resources=stage_index("resources"),wonders=stage_index("wonders"), starts=stage_index("starts");
     explicit Plan(const Search& query) : q(query) {
         for (auto& filter:q.filters) {
             int i=stage_index(filter.stage);
@@ -144,19 +156,29 @@ struct Plan {
     Result evaluate(World& world, std::int64_t seed, std::int64_t game, detail::StartCache* cache,
                     const std::uint8_t* packed=nullptr,std::uint32_t base_draws=0,int stop=-1,
                     std::span<const std::uint32_t> resident={},
-                    std::span<const std::uint32_t> geology={}) const {
-        Grid tiles;
+                    std::span<const std::uint32_t> geology={},const Grid* footprint=nullptr) const {
+        Grid tiles=footprint ? *footprint : Grid{};
         int index=stage_index(world.stage());
         Hit hit{seed,game,{},-1,-1,0,0};
         do {
             if (index==1 && (!packed || !filters[0].empty()) && !terrain_ok(world)) return {{},1};
             if (index==4 && q.min_river_tiles && (!q.gpu_rivers() || q.whole()) && !river_ok(world)) return {{},4};
+            if (index==resources && !footprint && !q.vary_game) {
+                if (!region.resources(world,tiles)) return {{},resources};
+                if (q.games>1) {
+                    auto saved=std::make_unique<Rerolls>(std::move(world),std::move(tiles));
+                    if (!region.possible(saved->base,saved->tiles,saved->cache))
+                        return {{},starts,{},true};
+                    return {{},0,std::move(saved)};
+                }
+            }
             for (auto filter:filters[index])
                 if (!filter->accept(world)) return {{},index};
-            if (q.wonder>=0 && index==std::max(wonders,q.vary_game ? checkpoint : 0)) {
+            if (!footprint && q.wonder>=0 && index==std::max(wonders,q.vary_game ? checkpoint : 0)) {
                 for (int i=0;i<world.N;++i) if (world.feature[i]==q.wonder) tiles.push_back(i);
-                if (tiles.empty()) return {{},wonders};
+                if (tiles.empty() || !region.capacity(world,tiles)) return {{},wonders};
             }
+            if (index==10 && q.prune && !region.matches(world,tiles,false)) return {{},index};
             if (index==starts) {
                 // Starting positions may change resource tiles, including legendary starts.
                 int start=world.starts[0];
@@ -178,6 +200,7 @@ struct Plan {
                     if (hit.distance>q.max_distance || hit.horses<q.min_horses || hit.iron<q.min_iron)
                         return {{},starts};
                 }
+                if (!region.matches(world,tiles,true)) return {{},starts};
                 if (filters.back().empty()) break;
             }
             if (index==stop) return {{},-1}; // resume after the next GPU stage
@@ -200,6 +223,9 @@ void Search::validate() const {
         game_seed < INT32_MIN || game_seed > UINT32_MAX ||
         (vary_game ? game_seed : first) + count - 1 > UINT32_MAX)
         throw std::invalid_argument("expected a positive count within the seed range");
+    if (games<1 || (games>1 && (vary_game || setup.fixed)) || game_seed+games-1>UINT32_MAX)
+        throw std::invalid_argument("expected a valid game seed range on a random-roster map scan");
+    for (const auto& r:regions) detail::validate_region(r,wonder);
     if (vary_game && setup.fixed) throw std::invalid_argument("scan-games requires a random roster");
     if (threads < 1 || threads > 256 || max_distance < 0 || min_horses < 0 || min_iron < 0)
         throw std::invalid_argument("expected 1..256 threads and nonnegative filters");
@@ -216,7 +242,8 @@ void Search::validate() const {
     if (wonder==-1 && (max_distance!=65535 || min_horses || min_iron))
         throw std::invalid_argument("distance and adjacent resources require a wonder");
     for (const auto& filter:filters) {
-        stage_index(filter.stage);
+        if (stage_index(filter.stage)<stage_index("resources") && games>1)
+            throw std::invalid_argument("two-level scans require custom predicates at resources or later");
         if (!filter.accept) throw std::invalid_argument("empty stage predicate");
     }
 }
@@ -265,6 +292,7 @@ ScanStats detail::scan_with_factory(const Search& request,const std::function<vo
     const auto& q=accelerated ? *accelerated : request;
     ScanStats stats;
     std::optional<World> saved;
+    std::optional<Grid> fixed_tiles;
     const int layers=q.options.script==Script::highlands ? 1 : 2;
     int capacity=q.vary_game ? 1 : std::min(q.batch_size,q.count);
     std::unique_ptr<detail::DeviceBatch> device;
@@ -326,7 +354,9 @@ ScanStats detail::scan_with_factory(const Search& request,const std::function<vo
         }
         if (plan.checkpoint>plan.wonders && q.wonder>=0) {
             saved->run_until("wonders");
-            if (std::find(saved->feature.begin(),saved->feature.end(),q.wonder)==saved->feature.end()) {
+            fixed_tiles.emplace();
+            for (int i=0;i<saved->N;++i) if (saved->feature[i]==q.wonder) fixed_tiles->push_back(i);
+            if (fixed_tiles->empty() || !plan.region.capacity(*saved,*fixed_tiles)) {
                 stats.rejected[plan.wonders]=q.count;
                 return stats;
             }
@@ -334,19 +364,62 @@ ScanStats detail::scan_with_factory(const Search& request,const std::function<vo
         saved->run_until(World::stages[plan.checkpoint]);
     }
     std::optional<detail::StartCache> starts;
-    if (saved && saved->stage()=="resources" && q.count>1) starts.emplace();
-    Workers workers(std::min(q.threads,q.count));
+    if (saved && saved->stage()=="resources" && q.count>1) {
+        starts.emplace();
+        if (fixed_tiles && plan.filters[plan.resources].empty()) {
+            if (!plan.region.resources(*saved,*fixed_tiles)) {
+                stats.rejected[plan.resources]=q.count;
+                return stats;
+            }
+            if (!plan.region.possible(*saved,*fixed_tiles,*starts)) {
+                ++stats.pool_rejected;
+                stats.rejected[plan.starts]=q.count;
+                return stats;
+            }
+        }
+    }
+    Workers workers(q.games>1 ? q.threads : std::min(q.threads,q.count));
     auto first=q.vary_game ? q.game_seed : q.first;
     const auto end=first+q.count;
     std::vector<Result> results;
+    auto output=[&](const Result& result,int weight) {
+        if (result.hit) {
+            ++stats.matched;
+            emit(*result.hit);
+        } else stats.rejected.at(result.rejected)+=weight;
+        if (result.pool) ++stats.pool_rejected;
+    };
     auto publish=[&] {
-        for (const auto& result:results) {
-            if (result.hit) {
-                ++stats.matched;
-                emit(*result.hit);
-            } else ++stats.rejected[result.rejected];
+        if (q.games==1) {
+            for (const auto& r:results) output(r,1);
+        } else {
+            // Flatten only surviving map/game pairs. This also parallelizes a
+            // single rare map across workers without buffering all its hits.
+            Grid active;
+            for (int i=0;i<int(results.size());++i) {
+                if (results[i].rerolls) active.push_back(i);
+                else output(results[i],q.games);
+            }
+            const auto total=std::int64_t(active.size())*q.games;
+            stats.games_evaluated+=total;
+            std::vector<Result> hits;
+            for (std::int64_t pos=0;pos<total;) {
+                int n=int(std::min<std::int64_t>(q.threads*16,total-pos));
+                hits.resize(n);
+                workers.each(n,[&](int j) {
+                    int i=active[(pos+j)/q.games];
+                    auto& group=*results[i].rerolls;
+                    auto game=q.game_seed+(pos+j)%q.games;
+                    World w=group.base;
+                    if (game!=q.game_seed) w.reroll(std::uint32_t(game),q.setup);
+                    hits[j]=plan.evaluate(w,first+i,game,&group.cache,nullptr,0,-1,{},{},&group.tiles);
+                });
+                for (const auto& r:hits) output(r,1);
+                pos+=n;
+            }
         }
         first+=std::int64_t(results.size());
+        results.clear();
     };
     if (terrain_device) {
         // Only resolved options and RNG state cross the bus on upload.
@@ -424,6 +497,7 @@ ScanStats detail::scan_with_factory(const Search& request,const std::function<vo
                     if (reason==1) {++stats.candidate_rejected;continue;}
                     ++stats.placement_maps;
                     if (reason==2) ++stats.placement_rejected;
+                    if (reason==3) ++stats.gpu_region_rejected;
                 } else if (rows.rejected(j)) ++(river ? stats.river_rejected : stats.candidate_rejected);
             }
         };
@@ -573,14 +647,15 @@ ScanStats detail::scan_with_factory(const Search& request,const std::function<vo
     // On a recoverable device error first still points at the earliest
     // unprocessed seed. No predicates or callbacks are repeated.
     while (first<end) {
-        int size=int(std::min<std::int64_t>(q.threads*64,end-first));
+        int size=int(std::min<std::int64_t>(q.games>1 ? std::min(q.batch_size,q.threads*64) : q.threads*64,end-first));
         results.resize(size);
         workers.each(size,[&](int i) {
             auto seed=saved ? q.first : first+i;
             auto game=saved ? first+i : q.game_seed;
             World w=saved ? *saved : cpu(seed);
             if (saved) w.reroll(static_cast<std::uint32_t>(game),q.setup);
-            results[i]=plan.evaluate(w,seed,game,starts ? &*starts : nullptr);
+            results[i]=plan.evaluate(w,seed,game,starts ? &*starts : nullptr,
+                                     nullptr,0,-1,{},{},fixed_tiles ? &*fixed_tiles : nullptr);
         });
         publish();
     }

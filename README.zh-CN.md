@@ -199,6 +199,20 @@ CPU 复用大洲边界队列，并在放置火山时标记周围禁放区。`pip
 
 `post_upload=0` 表示没有中间地图上传。比较不同后端的回传量时要合计 `readback_bytes` 与 `post_readback`。如果大部分地图都要保留，CPU 需要同时恢复基础地形与后续修改，回传量可能上升。大洲和火山并行化后，本机 7800X3D 与 RTX 3070 上的 9 组 16 线程刷图测试中，`device` 比 `resident` 快 5% 至 43%。详见[首轮 GPU 分阶段计时与刷图实测](benchmarks/GPU-STAGES.md)及[原版流水线说明](benchmarks/DEVICE.md)。设置 `CIVSEED_GPU_TIMING=1` 可查看各 GPU 阶段累计微秒数。
 
+### 两层搜索与区域条件（开发版）
+
+以下参数需要从当前源码构建。v0.9.0 下载版可使用 `scan-games` 复核单张地图。
+
+```powershell
+.\civseed.exe scan 0 --count 1000000 --game-seed 0 --games 128 --leader victoria --map lakes --size tiny --world-age 1 --resources 3 --start 3 --max-distance 1 --region wonder:1:resource:42=5 --backend auto --threads 16 --stats
+```
+
+`--count` 是地图数量，`--games` 是每张地图的连续游戏种子数，默认 1。示例搜索极小千湖，指定蒸汽时代维多利亚，要求她出生在帕依提提旁，且奇观旁至少有五格马。地图种子 **760219**、游戏种子 **1** 在这个配置下命中。结果按地图种子、游戏种子升序输出。
+
+`--region 中心:半径:类别:编号=下限` 可以重复设置，所有条件须同时满足。中心为 `wonder`（目标奇观全部地块）或 `start`（玩家 0），半径从 1 开始，包含范围内各圈，排除中心并去重。类别为 `resource`、`terrain` 或 `feature`。例如 `--region start:2:terrain:0=3` 要求出生点两环内至少有三格平坦草原。马和铁编号为 42、43。`--min-horses 5` 与示例中的区域条件等价。
+
+程序在 GPU 上检查地块容量，再由 CPU 计算资源及可能的出生区域。传奇和平衡开局可能补马，最终以分配出生点后的资源为准。加 `--no-prune` 可关闭区域提前淘汰做差异对照。详见[筛选规则与实测](benchmarks/REGIONS.md)。
+
 ### 帕依提提示例
 
 ```powershell
@@ -215,7 +229,7 @@ CPU 复用大洲边界队列，并在放置火山时标记周围禁放区。`pip
 .\civseed.exe scan-games 1223 --game-seed 0 --count 14 --leader victoria --threads 4 --max-distance 1 --min-horses 2
 ```
 
-上述命令返回游戏种子 5。另加 `--mode secret-societies --min-iron 1` 可复现旧结果 0、2、9、12。`scan-games` 复用分配出生点前的地图和地图随机状态，每个游戏种子独立抽取名单、放置玩家与城邦并调整资源，然后应用筛选条件。`scan` 改变地图种子并使用同一个游戏种子。两条命令使用相同的筛选参数。
+上述命令返回游戏种子 5。另加 `--mode secret-societies --min-iron 1` 可复现旧结果 0、2、9、12。`scan-games` 复用分配出生点前的地图和地图随机状态，每个游戏种子独立抽取名单、放置玩家与城邦并调整资源，然后应用筛选条件。`scan` 改变地图种子，默认使用同一个游戏种子。两条命令使用相同的筛选参数。
 
 ## 阶段和调试
 

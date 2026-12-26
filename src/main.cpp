@@ -29,6 +29,26 @@ int nonnegative(std::string_view text) {
     return n;
 }
 
+RegionFilter parse_region(std::string_view text) {
+    auto take=[&](char delim) {
+        auto pos=text.find(delim);
+        if (pos==text.npos) throw std::invalid_argument("expected ANCHOR:RADIUS:LAYER:ID=MIN");
+        auto part=text.substr(0,pos);
+        text.remove_prefix(pos+1);
+        return part;
+    };
+    auto anchor=take(':');
+    int radius=nonnegative(take(':'));
+    auto layer=take(':');
+    int id=nonnegative(take('='));
+    using A=RegionFilter::Anchor;
+    using L=RegionFilter::Layer;
+    return {anchor=="wonder" ? A::wonder : anchor=="start" ? A::start :
+                throw std::invalid_argument("region anchor must be wonder or start"),radius,
+            layer=="resource" ? L::resource : layer=="feature" ? L::feature : layer=="terrain" ? L::terrain :
+                throw std::invalid_argument("expected resource, feature or terrain"),id,nonnegative(text)};
+}
+
 class NewFile {
 public:
     explicit NewFile(const char* path) : file_(path ? std::fopen(path, "wbx") : nullptr) {
@@ -217,7 +237,7 @@ int main(int argc, char** argv) try {
                      "       civseed lakes MAP_SEED [--game-seed N] [--until STAGE]\n"
                      "       civseed players GAME_SEED [--count N]\n"
                      "       civseed lakes-prefix MAP_SEED\n"
-                     "       civseed scan MAP_SEED --count N [--threads N] [--game-seed N]\n"
+                     "       civseed scan MAP_SEED --count N [--threads N] [--game-seed FIRST] [--games N]\n"
                      "       civseed scan-games MAP_SEED --game-seed FIRST --count N [--threads N]\n"
                      "                    [--max-distance D] [--min-horses N] [--min-iron N]\n"
                      "Options: [--out NEW_FILE] [--trace NEW_TSV (except scan)]\n"
@@ -229,6 +249,8 @@ int main(int argc, char** argv) try {
                      "Scan options: --backend cpu|gpu|auto|terrain|ridges|rivers|candidates|pipeline|resident|device --batch-size 1..512 --stats\n"
                      "    --wonder paititi|ID|none --min-land N --min-hills N --min-mountains N\n"
                      "    --min-terrain ID=N --min-river-tiles N --min-resource ID=N\n"
+                     "    --region wonder|start:RADIUS:resource|terrain|feature:ID=MIN (repeatable, excludes center)\n"
+                     "    --games N scans consecutive game seeds per map. --no-prune disables region bounds.\n"
                      "Scans emit CSV (default Paititi). scan-games varies the game seed on one map.\n"
                      "Sizes: duel tiny (default) small standard large huge\n"
                      "XP2 defaults: --world-age 1 --temperature 2 --sea-level 2\n"
@@ -265,6 +287,10 @@ int main(int argc, char** argv) try {
     const char *output = nullptr, *trace_path = nullptr;
     for (int i=3; i<argc;) {
         std::string_view opt(argv[i++]);
+        if (scan && opt=="--no-prune") {
+            query.prune=false;
+            continue;
+        }
         if (scan && opt=="--stats") {
             show_stats=true;
             continue;
@@ -319,6 +345,8 @@ int main(int argc, char** argv) try {
                 return std::count(w.resource.begin(),w.resource.end(),id)>=n;
             }});
         }
+        else if (opt=="--games" && scan && !vary_game) query.games=nonnegative(arg_value);
+        else if (opt=="--region" && scan) query.regions.push_back(parse_region(arg_value));
         else if (opt == "--threads" && scan) query.threads = nonnegative(arg_value);
         else if (opt == "--count" && (scan || players)) query.count = nonnegative(arg_value);
         else if (opt == "--max-distance" && scan) query.max_distance = nonnegative(arg_value);
@@ -423,6 +451,11 @@ int main(int argc, char** argv) try {
         if (!stats.fallback.empty()) std::cerr << "GPU fallback to CPU: " << stats.fallback << '\n';
         if (show_stats) {
             std::cerr << "inputs=" << query.count << " matched=" << stats.matched << " gpu_maps=" << stats.gpu_maps;
+            if (query.games>1)
+                std::cerr << " pairs=" << std::int64_t(query.count)*query.games
+                          << " games_evaluated=" << stats.games_evaluated
+                          << " pool_rejected=" << stats.pool_rejected;
+            if (stats.gpu_region_rejected) std::cerr << " gpu_region_rejected=" << stats.gpu_region_rejected;
             if (stats.terrain_maps) std::cerr << " terrain_maps=" << stats.terrain_maps
                 << " gpu_rejected=" << stats.gpu_rejected << " upload_bytes=" << stats.upload_bytes
                 << " readback_bytes=" << stats.readback_bytes;

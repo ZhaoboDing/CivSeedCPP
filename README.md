@@ -186,13 +186,27 @@ With `scan --backend device`, terrain, continents, volcanoes, rivers, lakes, fea
 
 Use `post_upload=0` to check for intermediate uploads. Compare `readback_bytes + post_readback` for the same query across backends. Queries that keep most maps can transfer more bytes because the CPU needs both the original terrain and subsequent edits. On a Ryzen 7 7800X3D and RTX 3070 the parallel continent and volcano kernels put `device` ahead of `resident` by 5–43% in nine 16-thread scans. See [initial GPU stage timings](benchmarks/GPU-STAGES.md) and [the original data flow](benchmarks/DEVICE.md). Set `CIVSEED_GPU_TIMING=1` for cumulative GPU microseconds per stage.
 
+### Two-level search and region filters (development build)
+
+Build from the current sources for these options. The v0.9.0 downloads can reproduce individual maps with `scan-games`.
+
+```powershell
+.\civseed.exe scan 0 --count 1000000 --game-seed 0 --games 128 --leader victoria --map lakes --size tiny --world-age 1 --resources 3 --start 3 --max-distance 1 --region wonder:1:resource:42=5 --backend auto --threads 16 --stats
+```
+
+`--count` counts maps. `--games` counts consecutive game seeds per map and defaults to one. This example looks for Victoria (Age of Steam) starting beside Paititi with at least five distinct horse tiles adjacent to the wonder. Map seed **760219** and game seed **1** match. CSV rows are ordered by map seed, then game seed.
+
+Repeat `--region anchor:radius:layer:id=minimum` to require multiple conditions together. Use `wonder` for the entire target footprint or `start` for player 0. Hex rings 1 through radius exclude anchor tiles and count overlapping plots once. Layers are `resource`, `terrain` and `feature`. For example, `--region start:2:terrain:0=3` requires three flat grassland tiles within two rings. Horses and iron use IDs 42 and 43. The example is equivalent to `--min-horses 5`.
+
+The GPU checks potential sites. The CPU checks resources and possible major starts, including strategic additions from Legendary or Balanced starts. The final check uses the adjusted resource grid. Use `--no-prune` to disable regional bounds for comparison. See [rules and benchmarks](benchmarks/REGIONS.md).
+
 ### Search for Paititi
 
 ```powershell
 .\civseed.exe scan 0 --count 10000 --leader victoria --threads 8 --max-distance 4 --min-horses 1 --min-iron 1 --out hits.csv
 ```
 
-* `scan` varies the map seed and holds the game seed fixed. It discards maps without Paititi immediately after wonder placement. It counts resources after start bonuses are applied.
+* `scan` varies the map seed and holds the game seed fixed by default. It discards maps without Paititi immediately after wonder placement. It counts resources after start bonuses are applied.
 * `scan-games` holds the map seed fixed and varies the game seed. It reuses the map and random state after initial resource placement. Each branch draws the players, assigns starts, and adjusts resources independently.
 
 Both commands default to **Paititi**. `--max-distance` measures hex steps from player 0 to the nearest wonder tile. `--min-horses` and `--min-iron` count distinct neighboring tiles across the whole wonder. Omit a filter to leave it unrestricted. Results stream in seed order, with 1 to 256 workers and a default of one.

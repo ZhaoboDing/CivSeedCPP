@@ -466,11 +466,26 @@ struct ResidentTerrain final : TerrainDevice {
             else if (script==pangaea) lake_limit=(3*lake_limit+1)/2;
             else if (script==highlands || script==archipelago || script==island_plates || script==inlandsea)
                 lake_limit=(lake_limit+1)/2;
-            UINT cfg[]{UINT(grid.W),UINT(grid.H),UINT(grid.N),UINT(grid.wraps),
+            UINT cfg[20+4*8]{UINT(grid.W),UINT(grid.H),UINT(grid.N),UINT(grid.wraps),
                 early ? 0u : UINT(q.min_river_tiles),observe || early ? 0u : UINT(std::max(0,q.wonder)),
                 UINT(script),UINT(8+3*int(q.options.size)),
                 UINT(q.gpu_rivers() && q.gpu_candidates()),UINT(q.fused()),UINT(q.options.rainfall),lake_limit,
-                UINT(info.wonders),tilted_cut,UINT(q.whole()),UINT(q.options.apocalypse)};
+                UINT(info.wonders),tilted_cut,UINT(q.whole()),UINT(q.options.apocalypse),
+                UINT(q.prune ? q.adjacent_minimum(42) : 0),UINT(q.prune ? q.adjacent_minimum(43) : 0),0,0};
+            // Other rules (including larger radii) are still evaluated by
+            // the CPU. Fissures and oases can appear after wonder placement.
+            if (q.prune && q.fused()) for (const auto& r:q.regions) {
+                using Layer=RegionFilter::Layer;
+                if (cfg[18]>=8) break;
+                if (r.anchor!=RegionFilter::Anchor::wonder || r.radius>6 || !r.minimum) continue;
+                if (r.layer==Layer::resource && (r.radius==1 || (r.id!=42 && r.id!=43))) continue;
+                if (r.layer==Layer::feature && (r.id==World::oasis || r.id==World::fissure)) continue;
+                auto rule=cfg+20+4*cfg[18]++;
+                rule[0]=UINT(r.radius);
+                rule[1]=r.layer==Layer::terrain ? 0u : r.layer==Layer::feature ? 1u : 2u;
+                rule[2]=UINT(r.id);
+                rule[3]=UINT(r.minimum);
+            }
             post_config=gpu.buffer(sizeof(cfg),D3D11_BIND_CONSTANT_BUFFER,D3D11_USAGE_IMMUTABLE,cfg);
         }
         meta_read=gpu.buffer((2+3*capacity)*4,0,D3D11_USAGE_STAGING);

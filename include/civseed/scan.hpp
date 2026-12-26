@@ -13,6 +13,17 @@ struct StageFilter {
     std::function<bool(const World&)> accept;
 };
 
+// Union of hex rings 1..radius around a wonder footprint or player 0.
+// A tile touching multiple anchor cells counts once. Anchor cells are excluded.
+struct RegionFilter {
+    enum class Anchor { wonder, start };
+    enum class Layer { resource, terrain, feature };
+    Anchor anchor;
+    int radius;
+    Layer layer;
+    int id, minimum;
+};
+
 struct Search {
     std::int64_t first = 0;
     std::int64_t game_seed = 0;
@@ -21,6 +32,17 @@ struct Search {
     ResourceSet resource_set = ResourceSet::standard;
     MapOptions options;
     int count = 0, threads = 1;
+    int games = 1; // consecutive game seeds per map, starting at game_seed
+    bool prune = true; // disable regional bounds for differential tests
+    std::vector<RegionFilter> regions;
+    int adjacent_minimum(int resource) const {
+        int n=resource==42 ? min_horses : resource==43 ? min_iron : 0;
+        for (const auto& r:regions)
+            if (r.anchor==RegionFilter::Anchor::wonder && r.radius==1 &&
+                r.layer==RegionFilter::Layer::resource && r.id==resource)
+                n=std::max(n,r.minimum);
+        return n;
+    }
     int max_distance = 65535, min_horses = 0, min_iron = 0;
     Backend backend = Backend::cpu;
     int batch_size = 256;
@@ -51,8 +73,10 @@ struct Hit {
 };
 
 struct ScanStats {
-    int matched = 0, gpu_maps = 0;
-    std::array<int,std::size(World::stages)> rejected{};
+    // Hits and stage rejection totals count pairs. Device counters count maps.
+    std::int64_t matched=0, games_evaluated=0;
+    int gpu_maps=0, gpu_region_rejected=0, pool_rejected=0;
+    std::array<std::int64_t,std::size(World::stages)> rejected{};
     std::string fallback;
     int terrain_maps=0, gpu_rejected=0, device_maps=0;
     int river_maps=0, candidate_maps=0, river_rejected=0, candidate_rejected=0;

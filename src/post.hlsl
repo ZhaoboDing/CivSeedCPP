@@ -14,6 +14,8 @@ cbuffer PostConfig : register(b1) {
     uint riverMinimum,wanted,scriptID,upstreamLength;
     uint reuseRivers,fused,rainfall,lakeLimit;
     uint wonderLimit,tiltedCut,whole,apocalypse;
+    uint minHorse,minIron,numRegions,regionPad;
+    uint4 regionRules[8];
 };
 groupshared uint cells[7000];
 groupshared uint lanes[256];
@@ -1290,6 +1292,66 @@ void centered(uint m) {
     }
 }
 
+// Up to eight small wonder-centered rules. Scratch bits 24..31 mark
+// visited plots for each rule. The live checkpoint and RNG remain intact.
+bool regionCapacity(uint rec) {
+    uint count=live[rec+8];
+    [loop] for (uint k=0;k<count;++k) {
+        uint e=live[rec+16+k],i=e&8191,id=(e>>13)&63;
+        uint terrain=cells[i]&31;
+        if (id==8 || id==9 || id==25) terrain=15;
+        else if (terrain<15) terrain-=terrain%3;
+        cells[i]=(cells[i]&~31u)|terrain;
+        putFeature(i,id+1);
+    }
+    [loop] for (uint r=0;r<numRegions;++r) {
+        uint4 rule=regionRules[r];
+        uint seen=1u<<(24+r),have=0;
+        int radius=rule.x;
+        [loop] for (uint a=0;a<count;++a) {
+            uint e=live[rec+16+a];
+            if (((e>>13)&63)!=wanted) continue;
+            [loop] for (int y=-radius;y<=radius;++y) {
+                [loop] for (int x=-radius+max(0,-y);x<=radius-max(0,y);++x) {
+                    int j=axial(e&8191,x,y);
+                    if (j<0 || (tile(j)&seen) || feature(j)==wanted+1) continue;
+                    cells[j]|=seen;
+                    uint v=tile(j)&31;
+                    if (rule.y==0) have+=uint(v==rule.z);
+                    else if (rule.y==1) have+=uint(feature(j)==rule.z+1);
+                    else if (!feature(j)) {
+                        have+=rule.z==42 ? uint(v==0 || v==3) : uint(v==1 || v==4 || v==7 || v==10);
+                    }
+                }
+            }
+        }
+        if (have<rule.w) return false;
+    }
+    return true;
+}
+
+// Scratch feature tags are local to placement. Output is copied from live,
+// not cells. Later fissures, resource occupancy and starting adjustments
+// cannot create additional bare flat/hill tiles. Ignore occupancy here.
+bool adjacentCapacity(uint rec) {
+    uint count=live[rec+8],horses=0,iron=0;
+    [loop] for (uint k=0;k<count;++k)
+        putFeature(live[rec+16+k]&8191,63); // exclude every wonder edit
+    [loop] for (uint a=0;a<count;++a) {
+        uint e=live[rec+16+a];
+        if (((e>>13)&63)!=wanted) continue;
+        [loop] for (uint d=0;d<6;++d) {
+            int j=adj(e&8191,d);
+            if (j<0 || feature(j)) continue;
+            uint terrain=tile(j)&31;
+            horses+=uint(terrain==0 || terrain==3);
+            iron+=uint(terrain==1 || terrain==4 || terrain==7 || terrain==10);
+            putFeature(j,63); // shared neighbor, count once
+        }
+    }
+    return horses>=minHorse && iron>=minIron;
+}
+
 [numthreads(256,1,1)]
 void placementStage(uint3 group:SV_GroupID,uint t:SV_GroupIndex) {
     uint m=mapSlot(group.x),rec=recordBase(m),record=1+3*m;
@@ -1302,6 +1364,15 @@ void placementStage(uint3 group:SV_GroupID,uint t:SV_GroupIndex) {
         wordCount=0;
         if (!dead(m)) {
             if (scriptID==MIRROR) centered(m);
+            if (!dead(m) && wanted) {
+                bool fits=true;
+                if (numRegions) fits=regionCapacity(rec);
+                if (minHorse || minIron) fits=adjacentCapacity(rec) && fits;
+                if (!fits) {
+                    header[record]=3;
+                    header[record+1]=0xffffffffu;
+                }
+            }
             if (!dead(m)) {
                 uint n=whole*(1+baseWords()+(scriptID==MIRROR ? 0 : N/4))+8+live[rec+2]+N/4+live[rec+8]+(scriptID==MIRROR ? N/8 : 0),start=0;
                 InterlockedAdd(header[0],n,start);

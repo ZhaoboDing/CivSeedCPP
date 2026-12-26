@@ -1,4 +1,4 @@
-[103 种地图与尺寸组合的性能和自动选择 / Backend matrix](MATRIX.md) · [GPU 加速与自动故障恢复](RECOVERY.md) · [GPU 分阶段计时与并行扩张](GPU-STAGES.md) · [GPU 大洲、火山与整批筛选](DEVICE.md) · [GPU 湖泊、地貌与奇观放置](PLACEMENT.md) · [大洲、火山与异步批量生成](ASYNC.md) · [GPU 河流与自然奇观候选筛选](POST.md) · [全地图 GPU 地形验证与性能](TERRAIN.md) · [大陆、盘古 GPU 地形与组合筛选](LANDMASS.md) · [千湖 GPU 地形与首轮筛选](RESIDENT.md) · [异步批处理与对照测试](PIPELINE.md) · [首版分阶段筛选引擎](BATCH.md)
+[区域条件与两层搜索 / Region filters and paired seeds](REGIONS.md) · [103 种地图与尺寸组合的性能和自动选择 / Backend matrix](MATRIX.md) · [GPU 加速与自动故障恢复](RECOVERY.md) · [GPU 分阶段计时与并行扩张](GPU-STAGES.md) · [GPU 大洲、火山与整批筛选](DEVICE.md) · [GPU 湖泊、地貌与奇观放置](PLACEMENT.md) · [大洲、火山与异步批量生成](ASYNC.md) · [GPU 河流与自然奇观候选筛选](POST.md) · [全地图 GPU 地形验证与性能](TERRAIN.md) · [大陆、盘古 GPU 地形与组合筛选](LANDMASS.md) · [千湖 GPU 地形与首轮筛选](RESIDENT.md) · [异步批处理与对照测试](PIPELINE.md) · [首版分阶段筛选引擎](BATCH.md)
 
 以下为历史实验。复现旧版源码插桩或对照实验时，将此目录复制到 6847cb8 的源码树。
 

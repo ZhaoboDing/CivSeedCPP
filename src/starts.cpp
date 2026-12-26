@@ -313,7 +313,28 @@ void reflect_starts(World& w, int majors) {
         break;
     }
 }
+Regions choose_majors(World& w, int n, Selection& selection) {
+    Regions regions(w,n);
+    for (int k=n-1;k>=0;--k) {
+        int p=selection.select(regions.candidates(true,k),true);
+        if (p>=0) selection.majors.push_back(p);
+    }
+    return regions;
+}
 } // namespace
+
+void detail::StartCache::prepare(World& w,bool ocean_slot) {
+    auto& entry=ocean_slot ? ocean : land;
+    std::call_once(entry.ready,[&] {
+        Selection selection{w,{},{}};
+        auto initial=choose_majors(w,int(w.players.majors.size())-int(ocean_slot),selection);
+        entry.plan=initial.snapshot();
+        entry.majors=std::move(selection.majors);
+        entry.resource=w.resource;
+        entry.quantities=w.resource_count;
+        entry.map=w.rng.map;
+    });
+}
 
 void World::assign_starts() { assign_starts_impl(nullptr); }
 
@@ -336,32 +357,16 @@ void World::assign_starts_impl(detail::StartCache* cache) {
     }
     const int n = static_cast<int>(ids.size());
     Selection selection{*this,{},{}};
-    auto choose = [&] {
-        Regions regions(*this,n);
-        for (int k=n-1;k>=0;--k) {
-            int p=selection.select(regions.candidates(true,k),true);
-            if (p>=0) selection.majors.push_back(p);
-        }
-        return regions;
-    };
     auto reuse = [&] {
+        cache->prepare(*this,ocean_slot);
         auto& entry=ocean_slot ? cache->ocean : cache->land;
-        std::call_once(entry.ready,[&] {
-            auto initial=choose();
-            entry.plan=initial.snapshot();
-            entry.majors=selection.majors;
-            // Selection can remove bonuses, improve yields and advance RNG.
-            entry.resource=resource;
-            entry.quantities=resource_count;
-            entry.map=rng.map;
-        });
         selection.majors=entry.majors;
         resource=entry.resource;
         resource_count=entry.quantities;
         rng.map=entry.map;
         return Regions(*this,entry.plan);
     };
-    Regions regions=cache ? reuse() : choose();
+    Regions regions=cache ? reuse() : choose_majors(*this,n,selection);
     rng.map.set_stage("biases");
     auto assignments = reflected ? selection.majors : Biases(*this,land_players,false).assign(selection.majors);
     assignments.resize(n,-1);

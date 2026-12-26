@@ -58,6 +58,12 @@ set_tests_properties(nondefault_map PROPERTIES PASS_REGULAR_EXPRESSION
 
 add_executable(batch_tests batch.cpp)
 target_link_libraries(batch_tests PRIVATE civseed)
+add_test(NAME paired_search COMMAND batch_tests --paired)
+add_test(NAME paired_cli COMMAND civseed_cli scan 1223 --games 14 --count 1 --leader victoria
+         --max-distance 1 --region wonder:1:resource:42=2 --region start:1:feature:45=1 --threads 4)
+set_tests_properties(paired_cli PROPERTIES PASS_REGULAR_EXPRESSION "1223,5,victoria,1907,47,31,1,2,0")
+add_test(NAME bad_region COMMAND civseed_cli scan 1 --count 1 --region wonder:0:resource:42=1)
+set_tests_properties(bad_region PROPERTIES WILL_FAIL TRUE)
 add_test(NAME stage_filters COMMAND batch_tests)
 add_test(NAME cached_starts COMMAND batch_tests --cache)
 add_test(NAME filter_cli COMMAND civseed_cli scan 0 --count 7 --threads 3 --stats --wonder none
@@ -76,6 +82,7 @@ if(CIVSEED_TEST_GPU)
     if(CIVSEED_D3D11 AND NOT CMAKE_CROSSCOMPILING)
         add_test(NAME terrain_matrix COMMAND batch_tests --terrain)
         add_test(NAME candidate_rows COMMAND batch_tests --candidates)
+        add_test(NAME paired_device COMMAND batch_tests --paired-device)
         add_test(NAME device_recovery COMMAND batch_tests --recovery)
         add_test(NAME device_geology COMMAND batch_tests --geology)
         add_test(NAME device_stages COMMAND batch_tests --device)

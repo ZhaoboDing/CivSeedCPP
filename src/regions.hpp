@@ -36,6 +36,9 @@ struct detail::StartCache {
         Random map{0};
     };
     Entry land, ocean;
+    // Populate exactly the same land/ocean candidate lists used by assign_starts.
+    // Both lists depend on map state and player count, never on leader biases.
+    void prepare(World& w, bool ocean_slot);
     bool advance(World& w) { return w.advance_impl(this); }
 };
 

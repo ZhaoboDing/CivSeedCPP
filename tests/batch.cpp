@@ -58,6 +58,220 @@ void same(const World& a,const World& b) {
     }
 }
 
+// The oracle generates every map/game pair independently. No shared checkpoint,
+// start cache, GPU-side culling, ring traversal or region code is involved.
+using PairRow=std::array<std::int64_t,6>;
+using PairRows=std::vector<PairRow>;
+
+PairRows brute(const Search& q) {
+    PairRows out;
+    for (auto seed=q.first;seed<q.first+q.count;++seed) {
+        for (auto game=q.game_seed;game<q.game_seed+q.games;++game) {
+            auto w=World::generate(std::uint32_t(seed),std::uint32_t(game),q.setup,"starts",
+                                   nullptr,q.resource_set,q.options);
+            Grid targets;
+            for (int i=0;i<w.N;++i) if (w.feature[i]==q.wonder && q.wonder>=0) targets.push_back(i);
+            int p=w.starts[0];
+            if (p<0 || (targets.empty() && q.wonder>=0)) continue;
+            auto near=[&](int i) {
+                int d=w.N;
+                for (int t:targets) d=std::min(d,w.distance(t,i));
+                return d;
+            };
+            int d=targets.empty() ? -1 : near(p);
+            if (d>q.max_distance) continue;
+            int horses=0,iron=0;
+            for (int i=0;i<w.N;++i) if (near(i)==1) {
+                horses+=w.resource[i]==42;
+                iron+=w.resource[i]==43;
+            }
+            if (horses<q.min_horses || iron<q.min_iron) continue;
+            bool ok=true;
+            for (auto r:q.regions) {
+                int count=0;
+                for (int i=0;i<w.N;++i) {
+                    int distance=r.anchor==RegionFilter::Anchor::start ? w.distance(i,p) : near(i);
+                    auto v=r.layer==RegionFilter::Layer::feature ? w.feature[i] :
+                           r.layer==RegionFilter::Layer::terrain ? w.terrain[i] : w.resource[i];
+                    if (distance>0 && distance<=r.radius && v==r.id) ++count;
+                }
+                if (count<r.minimum) ok=false;
+            }
+            if (ok) out.push_back({seed,game,p,d,horses,iron});
+        }
+    }
+    return out;
+}
+
+ScanStats check_pairs(const Search& q,const PairRows& expected) {
+    PairRows hits;
+    auto st=scan_seeds(q,[&](const Hit& h) {
+        hits.push_back({h.seed,h.game_seed,h.start,h.distance,h.horses,h.iron});
+    });
+    std::int64_t total=st.matched;
+    for (auto n:st.rejected) total+=n;
+    require(total==std::int64_t(q.count)*q.games && st.fallback.empty(),"paired scan accounting");
+    require(hits==expected,"pair mismatch on "+std::string(script_info(q.options.script).name)+
+            " first="+std::to_string(q.first)+" expected="+std::to_string(expected.size())+
+            " got="+std::to_string(hits.size()));
+    return st;
+}
+
+void paired_cases(bool gpu) {
+    using A=RegionFilter::Anchor;
+    using L=RegionFilter::Layer;
+    Search q;
+    q.setup.human="victoria";
+    q.first=1113;
+    q.game_seed=5;
+    q.count=1;
+    q.games=7;
+    q.min_horses=1;
+    q.max_distance=1;
+    q.threads=6;
+    q.batch_size=7;
+    q.backend=gpu ? Backend::device : Backend::cpu;
+    auto ref=brute(q);
+    require(!ref.empty() && ref.front()[1]==5 && ref.front()[4]==1,"legendary horse missing");
+    auto before=World::generate(1113,5,q.setup,"resources");
+    require(before.resource[737]!=42,"legendary sample must gain a horse");
+    check_pairs(q,ref);
+    q.first=1223;
+    q.game_seed=0;
+    q.games=14;
+    q.min_horses=0;
+    q.regions={{A::wonder,1,L::resource,42,2},{A::start,1,L::feature,45,1}};
+    ref=brute(q);
+    require(ref.size()==1 && ref[0][1]==5 && ref[0][4]==2,"overlap double count");
+    check_pairs(q,ref);
+    q.first=760219;
+    q.games=128;
+    q.regions.clear();
+    q.min_horses=5;
+    ref=brute(q);
+    require(ref.size()==67 && ref.front()==PairRow{760219,0,786,1,5,0},"five-horse regression");
+    check_pairs(q,ref);
+    auto fixed=q;
+    fixed.vary_game=true;
+    fixed.backend=Backend::cpu;
+    fixed.count=q.games;
+    fixed.games=1;
+    check_pairs(fixed,ref);
+    q.regions={{A::start,1,L::resource,42,1},{A::start,2,L::terrain,World::plains,1}};
+    ref=brute(q);
+    check_pairs(q,ref);
+    q.min_horses=0;
+    q.first=1099;
+    q.count=29;
+    q.game_seed=-2;
+    q.games=5;
+    q.max_distance=65535;
+    q.regions={{A::wonder,2,L::resource,42,1},{A::start,3,L::terrain,3,1}};
+    for (int start:{1,2,3}) {
+        q.options.start=start;
+        ref=brute(q);
+        q.prune=false;
+        check_pairs(q,ref);
+        q.prune=true;
+        check_pairs(q,ref);
+    }
+    q.regions={{A::start,2,L::terrain,World::deep,1}};
+    q.wonder=-1;
+    q.setup.human="LEADER_KUPE";
+    q.resource_set=ResourceSet::secret_societies;
+    q.options.script=Script::archipelago;
+    q.count=8;
+    q.first=-3;
+    ref=brute(q);
+    require(!ref.empty(),"no ocean sample");
+    check_pairs(q,ref);
+    q.regions.clear();
+    q.games=2;
+    q.count=3;
+    q.game_seed=UINT32_MAX-1;
+    check_pairs(q,brute(q));
+    q.game_seed=UINT32_MAX;
+    try {q.validate();}
+    catch (const std::invalid_argument&) {return;}
+    throw std::runtime_error("game seed overflow accepted");
+}
+
+// Exercise the shared resources checkpoint and both post-reroll stages. A
+// single worker makes the checkpoint callbacks deterministic for comparison.
+void paired_sweep() {
+    int profiles=0,pairs=0,checked=0,pruned=0,matches=0;
+    std::int64_t tiles=0;
+    for (const auto& info:scripts) for (const auto& size:sizes) {
+        Search q;
+        q.options.script=parse_script(info.name);
+        if (q.options.script==Script::mirror && size.name!="tiny") continue;
+        q.options.size=parse_size(size.name);
+        q.options.start=q.options.script==Script::mirror ? 1 : 1+profiles%3;
+        q.options.temperature=q.options.world_age=q.options.sea_level=4;
+        q.options.rainfall=q.options.resources=4;
+        q.options.apocalypse=true;
+        q.resource_set=ResourceSet::secret_societies;
+        q.backend=Backend::device;
+        q.first=441100;
+        q.count=3;
+        q.game_seed=-1;
+        q.games=4;
+        q.batch_size=2;
+        q.wonder=-1;
+        std::optional<World> ref;
+        auto compare=[&](const World& w) {
+            if (w.stage()=="resources") {
+                ref=World::generate(unsigned(q.first+checked/q.games),unsigned(q.game_seed+checked%q.games),
+                                    q.setup,"resources",nullptr,q.resource_set,q.options);
+            } else require(ref && ref->advance(),"paired checkpoint");
+            try {same(*ref,w);}
+            catch (const std::exception& e) {
+                throw std::runtime_error(std::string(info.name)+" "+std::string(size.name)+" pair "+
+                                         std::to_string(checked)+" "+e.what());
+            }
+            if (w.stage()=="goodies") {++checked;tiles+=w.N;}
+            return true;
+        };
+        checked=0;
+        q.filters={{"resources",compare},{"starts",compare},{"goodies",compare}};
+        auto st=scan_seeds(q,[](const Hit&){});
+        require(checked==q.count*q.games && st.device_maps==q.count,"missing paired tiles");
+        pairs+=checked;
+        // Compare GPU prefilter and pool tests with an unpruned CPU search.
+        q.filters.clear();
+        q.first=710000;
+        q.wonder=World::paititi;
+        q.setup.human=profiles%4==0 ? "random" : "victoria";
+        q.count=129;
+        q.threads=12;
+        q.batch_size=64;
+        q.games=3;
+        q.min_horses=profiles%2;
+        q.min_iron=1-q.min_horses;
+        using A=RegionFilter::Anchor;
+        using L=RegionFilter::Layer;
+        if (profiles%3==0) q.regions={{A::wonder,2,L::terrain,World::plains,1}};
+        if (profiles%3==1) q.regions={{A::wonder,3,L::feature,World::forest,1}};
+        if (profiles%3==2) q.regions={{A::wonder,4,L::resource,42,1}};
+        q.backend=Backend::cpu;
+        q.prune=false;
+        PairRows want;
+        scan_seeds(q,[&](const Hit& h){want.push_back({h.seed,h.game_seed,h.start,h.distance,h.horses,h.iron});});
+        q.prune=true;
+        auto cpu=check_pairs(q,want);
+        q.backend=Backend::device;
+        auto gpu=check_pairs(q,want);
+        require(cpu.rejected==gpu.rejected && gpu.device_maps==q.count,"region stage mismatch "+
+                std::string(info.name)+" "+std::string(size.name));
+        pruned+=gpu.gpu_region_rejected;
+        matches+=int(want.size());
+        if (++profiles%12==0) std::cout<<profiles<<" profiles"<<std::endl;
+    }
+    require(profiles==103 && pruned>0 && matches>0,"weak regional sweep");
+    std::cout<<profiles<<" profiles, "<<pairs<<" pairs, "<<tiles<<" tiles, "<<pruned
+             <<" GPU region rejects, "<<matches<<" matches, zero differences\n";
+}
+
 void matrix(const char* path) {
     std::ifstream input(path);
     std::string script,size,hash;
@@ -518,6 +732,29 @@ void auto_recovery(bool terrain) {
         require(stats.device_maps==(terrain ? 0 : maps) && stats.terrain_maps==maps && stats.gpu_maps==maps && !stats.post_upload &&
                 stats.fallback.empty()==(maps==q.count),"incorrect device accounting");
     }
+    if (!terrain) {
+        // The first batch is committed before the simulated device loss.
+        // Exercise a surviving five-horse map on the CPU continuation.
+        Search nested;
+        nested.setup.human="victoria";
+        nested.first=759900;
+        nested.count=4096;
+        nested.games=6;
+        nested.threads=12;
+        nested.backend=Backend::automatic;
+        nested.min_horses=5;
+        nested.max_distance=1;
+        PairRows ordered,after;
+        auto run=[&](detail::TerrainFactory factory,PairRows& out) {
+            return detail::scan_with_factory(nested,[&](const Hit& h){
+                out.push_back({h.seed,h.game_seed,h.start,h.distance,h.horses,h.iron});
+            },factory);
+        };
+        auto a=run(detail::create_terrain,ordered);
+        auto b=run(LostDevice<false>::create,after);
+        require(!ordered.empty() && after==ordered && a.rejected==b.rejected &&
+                b.device_maps==256 && !b.fallback.empty(),"paired recovery");
+    }
     q.backend=terrain ? Backend::terrain : Backend::device;
     try {detail::scan_with_factory(q,[](const Hit&){},LostDevice<true>::create);}
     catch (const std::runtime_error& e) {
@@ -757,6 +994,9 @@ void filters(Backend backend) {
 } // namespace
 
 int main(int argc,char** argv) try {
+    if (argc==2 && std::string_view(argv[1])=="--paired-sweep") {paired_sweep();return 0;}
+    if (argc==2 && std::string_view(argv[1])=="--paired") {paired_cases(false);return 0;}
+    if (argc==2 && std::string_view(argv[1])=="--paired-device") {paired_cases(true);return 0;}
     if (argc==2 && std::string_view(argv[1])=="--candidates") {
         candidate_rows();
         return 0;

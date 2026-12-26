@@ -15,7 +15,7 @@ endif()
 find_package(Threads REQUIRED)
 add_library(civseed STATIC src/batch.cpp src/fractal.cpp src/ridges.cpp src/lakes.cpp src/scan.cpp src/players.cpp
     src/terrain.cpp src/maps.cpp src/continents.cpp src/rivers.cpp src/features.cpp src/wonders.cpp
-    src/resources.cpp src/starts.cpp src/regions.cpp)
+    src/resources.cpp src/starts.cpp src/regions.cpp src/region_filter.cpp)
 target_include_directories(civseed PUBLIC include)
 option(CIVSEED_D3D11 "Enable Windows DirectCompute batch backend" ${WIN32})
 if(CIVSEED_D3D11)
