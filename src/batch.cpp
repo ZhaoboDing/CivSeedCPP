@@ -140,7 +140,8 @@ void BatchItem::restore_base(World& w,const std::uint8_t* data,std::uint32_t dra
         if (w.options_.script==Script::mirror) {
             int v=w.terrain[i];
             w.plots[i]=v>=World::coast ? World::ocean : 2-v%3;
-            if (v<World::coast) w.continent[i]=int((draws>>(i%w.W<=w.W/2 ? 16 : 24))&255);
+            // restore_plots reconstructed the original lake mask before reflection.
+            if (v<World::coast || w.lake(i)) w.continent[i]=int((draws>>(i%w.W<=w.W/2 ? 16 : 24))&255);
         } else if ((w.options_.script==Script::pangaea || w.options_.script==Script::terra) &&
                    (data[i]&4)) w.plots[i]=World::hills;
     }

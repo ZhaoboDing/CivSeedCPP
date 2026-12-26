@@ -163,6 +163,12 @@ void paired_cases(bool gpu) {
         options.apocalypse=true;
         auto mirror=World::generate(-8,-4,{},"cliffs",nullptr,ResourceSet::secret_societies,options);
         require(mirror.terrain[1110]==World::grass && mirror.feature[1110]==39,"Mirror single-tile setter");
+        for (int i : {1757,1817,1877}) {
+            require(mirror.water(i) && mirror.continent[i]==30,"Mirror original lake continent");
+            require(mirror.continent[i+25]==-1,"Mirror reflected water continent");
+        }
+        mirror.run_until("goodies");
+        require(mirror.starts==Grid{622,637,1642,1657,1094,1125,569,1709,1102,1117},"Mirror live starts");
     }
     using A=RegionFilter::Anchor;
     using L=RegionFilter::Layer;

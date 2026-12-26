@@ -175,7 +175,8 @@ void World::generate_base() {
         if (b==a) b=(a+1)%count;
         for (int i=0;i<N;++i) {
             if (water(i) && any(i,[&](int j){return !water(j);})) terrain[i]=coast;
-            if (!water(i)) continent[i]=i%W<=W/2 ? a : b;
+            // Mirror assigns continents before refreshing the pre-mirror lake mask.
+            if (!water(i) || lake(i)) continent[i]=i%W<=W/2 ? a : b;
         }
     }
 }

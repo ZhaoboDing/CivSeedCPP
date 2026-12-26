@@ -11,6 +11,25 @@ ctest --test-dir build -R "^(live_profiles|mapdump)$" --output-on-failure
 
 The first command runs the full suite. The second runs the two first-turn regression suites. Neither command needs the game or Python.
 
+## Tiny Mirror -8 / -4
+
+**The corrected generator matches all 27 fields on all 2,280 tiles in the turn-one capture.** This separate Gathering Storm game used Tiny Mirror (60 × 38), mirrored starts, Apocalypse and Secret Societies. All four players and six city-states were random. World age, resources, temperature, rainfall and sea level were set to Random. The roster, all ten starts and 42 inactive slots match. The map contains 297 resource tiles including 23 ley lines, 14 villages and 18/18/19 lowlands at levels 0/1/2.
+
+The earlier six differences compared C++ with a Python reference that used the corrected continent count. Both missed an earlier continent assignment. Against the game, the old C++ build differed on 284 distinct tiles, including 252 resource types and all four major starts. The original six plots resolve as follows, using zero-based IDs.
+
+| Plot | 803 | 985 | 1293 | 1355 | 1476 | 1537 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Game and fixed build | Empty | Bananas | Empty | Sheep | Iron | Wheat |
+
+1. After terrain reflection, continent assignment still uses the original lake mask. Three water tiles from (17, 29) to (17, 31) retain continent 30. Their reflections across the map have no continent. The old code excluded all water. Restoring just those three IDs before resource generation reproduced the game's resources, villages and starts. Resource placement groups plots by continent. Banana handling is unchanged.
+2. [CPU generation](src/terrain.cpp) and [GPU batch restoration](src/batch.cpp) use the original lake mask with no extra transfer. Mirror 22 / 21 and 12345 / 12344 still match their captures. The [stage tests](tests/batch.cpp) also check the single-tile wonder on plot 1110 (feature 39), water on both sides and all ten starts.
+3. The first command uses the local capture. The second runs the [in-game digest](tests/mapdump.cmake) and the existing matrix offline.
+
+```powershell
+python -B tests/check_mapdump.py Mirror_tiny_m-8_g-4 --direct-setup --digest --cli build/civseed.exe
+ctest --test-dir build -R "^(mapdump|live_profiles)$" --output-on-failure
+```
+
 ## Standard Continents 344965 / 1
 
 **The turn-one MapDump confirmed plot 3375 (15, 40) for Victoria (Age of Steam).** The [Scout comparison](benchmarks/SCOUT.md) originally found plot 3515 in C++. The new capture used Gathering Storm, Standard Continents (84 × 54), Secret Societies only, eight players and twelve city-states with all remaining slots random. World age was New, resources Abundant, starts Legendary, and temperature, rainfall and sea level Standard.
@@ -25,8 +44,6 @@ The game agreed with Scout on all 17 shared arrays and 20 starts. Before the fix
 python -B tests/check_mapdump.py Continents_standard_m344965_g1 --leader victoria --direct-setup --digest --cli build/civseed.exe
 ctest --test-dir build -R "^(mapdump|paired_search|paired_device)$" --output-on-failure
 ```
-
-**Additional Mirror check.** On Tiny Mirror `-8 / -4`, a later center probe cleared jungle required by an earlier candidate. The single-tile setter writes the selected feature directly (ID 39 on plot 1110). With Scout's continent draw bound corrected to 43 per prior captures, wonder placement, initial resources and all ten starts agreed. Six resource types still differed after start adjustments, including two bananas. This extra Mirror pair was not captured in-game. We kept the resource handling supported by earlier live checks.
 
 ## First-turn checks across all procedural profiles
 
@@ -56,7 +73,7 @@ python -B tests/check_mapdump.py captures --direct-setup --cli build/civseed.exe
 python -B tests/live_matrix.py captures --config-log GameCoreAppConfig.log
 ```
 
-CTest replays the 104 matrix cases, 15 earlier captures and the separate Standard Continents regression below. The Python commands need parsed `capture.json` files and the corresponding local log. Direct single-player launches can omit the Advanced Setup display list. In that case `--direct-setup` requires both gameplay and UI Secret Societies flags and matching GameInfo table fingerprints. To repeat a seed pair in one game process, use `--repeat-seeds` when creating the MapDump copy and collect each batch from a separate log segment. Raw logs, game scripts and saves are excluded.
+CTest replays the 104 matrix cases, 15 earlier captures and the separate Standard Continents and Tiny Mirror regressions above. The Python commands need parsed `capture.json` files and the corresponding local log. Direct single-player launches can omit the Advanced Setup display list. In that case `--direct-setup` requires both gameplay and UI Secret Societies flags, an Apocalypse setting consistent with the comet lake feature and matching GameInfo table fingerprints. To repeat a seed pair in one game process, use `--repeat-seeds` when creating the MapDump copy and collect each batch from a separate log segment. Raw logs, game scripts and saves are excluded.
 
 ## Offline comparisons
 

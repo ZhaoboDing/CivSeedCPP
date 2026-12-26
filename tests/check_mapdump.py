@@ -33,6 +33,7 @@ for name in "riverCross impass fert hills mountain water lake naturalWonder coas
 # Numeric identifiers are meaningful only with the same index -> type mapping.
 TABLES = ("Terrains", "Continents", "Resources", "Features", "Improvements")
 TABLE_HASH = {
+    "apocalypse,secret-societies": "b9630c280b4b0843f9197866d3b6cc4142b0619baa8fd4de56f34e22518f3776",
     "dramatic-ages,heroes": "9ee8157b82e3225beee39e68b7069e1e9b0281f8248183bf49277be82e633590",
     "dramatic-ages,zombies": "5290c7b6fbcb94a3156ceec4ae3f7b98c45c1b1ff9a925c6e57a13423a1dda6b",
     "standard": "9ee8157b82e3225beee39e68b7069e1e9b0281f8248183bf49277be82e633590",
@@ -110,9 +111,12 @@ def reference(cap, allow_legacy=False, direct_setup=False):
     mode = ",".join(sorted(MODES[k] for k in enabled)) or "standard"
     names = g["kv"]["GAMECFG.GAMEMODES_ENABLED_NAMES"]["value"]
     # The built-in Play Now setup omits the Advanced Setup display string.
-    # Require both actual flags plus the exact GameInfo table fingerprint below.
+    # Check the gameplay secret flag and Apocalypse feature against the UI.
+    # The exact mode-specific GameInfo fingerprint is still required below.
     if direct_setup and names is None:
-        require(enabled == {"SECRETSOCIETIES"} and g["kv"]["GAMECFG."+SECRET]["value"] is True,
+        require(enabled in ({"SECRETSOCIETIES"}, {"APOCALYPSE", "SECRETSOCIETIES"})
+                and g["kv"]["GAMECFG."+SECRET]["value"] is True
+                and ("FEATURE_COMET_LAKE" in g["gameinfo"]["Features"].values()) == ("APOCALYPSE" in enabled),
                 "expected direct Secret Societies setup")
     else:
         listed = json.loads(names) if names is not None else []

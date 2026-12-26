@@ -68,3 +68,6 @@ check_live(120 119 4df41d5847bc9d8c2d2a0b4d9c9d4cc6ec55655f0e13d67b28c5b391ca323
     ${alexander} --world-age 3 --resources 3 --temperature 2 --rainfall 1 --sea-level 2)
 check_live(344965 1 9022ffded26cbca0130e66f7385954b641a9bc19a8739919d4d7949c40fbe579
     secret-societies --map continents --size standard --leader victoria --world-age 1 --resources 3 --start 3)
+check_live(-8 -4 173b51e8a7389b88454e83bc9fc45210239337ff271faa59397cac53cf9594ae
+    apocalypse,secret-societies --map mirror --size tiny --world-age 4 --resources 4
+    --temperature 4 --rainfall 4 --sea-level 4 --start 1)
