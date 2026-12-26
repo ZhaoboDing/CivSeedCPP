@@ -13,6 +13,12 @@ Generate a first-turn **Civilization VI: Gathering Storm** map from a map seed a
 
 The original Python project, **[bingyang1132/civ6-seed-scout](https://github.com/bingyang1132/civ6-seed-scout)**, provided the reference for player selection, the map generation pipeline and the MapDump tools used for tile-by-tile comparisons. Thank you to bingyang1132 for making that work available under MIT.
 
+## How fast is seed search?
+
+On a Ryzen 7 7800X3D, searching the same 64 Standard Lakes seed pairs took **20.72 s** with the original Seed Scout generator (C extension enabled) and **43.75 ms** with CivSeedCPP for a Paititi start with at least three horses and five horse or iron tiles in total. That is **474×** on this sample. Both small batches used CPU. On a separate 4,096-map × 32-game search, an RTX 3070 added **1.53×** over C++ CPU alone.
+
+[Compare 11 searches, raw timings, reproduction steps and one known Continents difference](benchmarks/SCOUT.md). The benchmark uses the source build. Paired search requires a newer build than the v0.9.0 downloads below.
+
 ## Windows x64 downloads
 
 [GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/civseed-gpu.exe) · [CPU-only EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/CivSeedCPP-0.9.0-win64-gpu.zip) · [CPU-only ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/CivSeedCPP-0.9.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/SHA256SUMS.txt) · [Release notes](RELEASE_NOTES.md)

@@ -13,6 +13,12 @@
 
 **原始 Python 项目**为 [bingyang1132/civ6-seed-scout](https://github.com/bingyang1132/civ6-seed-scout)。感谢 bingyang1132 提供玩家抽取、地图生成流程和 MapDump 采集工具，为独立 C++ 实现和逐格验证提供了参考。
 
+## 刷图能快多少？
+
+在 Ryzen 7 7800X3D 上，用同一批 64 组标准千湖种子，寻找维多利亚紧邻帕依提提、奇观旁至少 3 格马且马铁合计至少 5 格的开局。原版 Seed Scout 开启 C 扩展后生成这批地图用了 **20.72 秒**，CivSeedCPP 筛完用了 **43.75 毫秒**，本组提速约 **474 倍**。小批量两边都用 CPU。另测 4,096 张地图各配 32 个游戏种子，RTX 3070 在 C++ 纯 CPU 基础上再提速 **1.53 倍**。
+
+[查看 11 种需求的对照报告、原始计时、复现方法和一例大陆差异](benchmarks/SCOUT.zh-CN.md)。报告采用当前源码构建，两层搜索需要比下方 v0.9.0 下载版更新的构建。
+
 ## Windows x64 下载
 
 [GPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/civseed-gpu.exe) · [纯 CPU EXE](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/civseed-cpu.exe) · [GPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/CivSeedCPP-0.9.0-win64-gpu.zip) · [纯 CPU ZIP](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/CivSeedCPP-0.9.0-win64-cpu.zip) · [SHA-256](https://github.com/ZhaoboDing/CivSeedCPP/releases/download/v0.9.0/SHA256SUMS.txt) · [中英文更新说明](RELEASE_NOTES.md)
